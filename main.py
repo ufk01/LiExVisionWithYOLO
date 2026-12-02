@@ -12,7 +12,7 @@ if __name__ == "__main__":
     parser.add_argument(
         "--mode", 
         type=str, 
-        default=GlobalValues.TRAIN.value, 
+        default=GlobalValues.LIVE.value, 
         choices=[GlobalValues.TRAIN.value, GlobalValues.TEST.value, GlobalValues.CLEAN.value, GlobalValues.LIVE.value], 
         help="Operation mode: train, test, clean or live"
     )

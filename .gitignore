@@ -10,3 +10,6 @@ dataset/
 dataset_*.pkl
 cache/
 dist
+env/
+offline_pkgs
+*.json
