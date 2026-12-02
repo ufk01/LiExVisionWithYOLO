@@ -2,56 +2,55 @@
  Hybrid FER (Facial Emotion Recognition)
 ========================================
 
-Bu proje; FER2013, CK+ ve AffectNet veri setlerini birleştiren,
-disk-cache (pickle) optimizasyonuna sahip modüler bir derin öğrenme
-boru hattıdır.
+This project is a modular deep learning pipeline combining the FER2013,
+CK+, and AffectNet datasets with disk-cache (pickle) optimization.
 
 ----------------------------------------
-1. KURULUM (Installation)
+1. INSTALLATION
 ----------------------------------------
 
-Sanal ortam olusturma ve aktifleştirme:
+Creating and activating a virtual environment:
 1. python -m venv env
 2. env\Scripts\activate
 
-Gerekli Python kütüphanelerini yükleme:
+Installing required Python libraries:
 pip install -r requirements.txt
 
-Gerekli Python kütüphanelerini silme:
+Uninstalling required Python libraries:
 pip uninstall -y -r requirements.txt
 
-Task runner (komut yönetimi) için poethepoet paketini yükleme:
+Installing the poethepoet package for task running (command management):
 pip install poethepoet
 
-Tüm bağımlılıkları ve alt bağımlılıkları ayrı bir klasöre (offline_pkgs) indirme:
+Downloading all dependencies and sub-dependencies into a separate folder (offline_pkgs):
 pip download -r requirements.txt -d offline_pkgs
 
-Sadece offline_pkgs klasöründen kurulum yapma:
+Installing strictly from the offline_pkgs folder:
 pip install --no-index --find-links=offline_pkgs -r requirements.txt
 
 ----------------------------------------
-2. PROJEYİ ÇALIŞTIRMA KOMUTLARI (Scripts)
+2. RUNNING THE PROJECT (Scripts)
 ----------------------------------------
 
-Node.js'deki package.json konforunda, poethepoet kullanarak projeyi
-şu komutlarla yönetebilirsiniz:
+With the convenience of package.json in Node.js, you can manage the project
+using poethepoet with the following commands:
 
-- Eğitimi Başlatmak İçin (Sadece dev ortamında çalışır!):
+- To Start Training (Runs in dev environment only!):
   poe train
 
-- Modeli Test Etmek İçin:
+- To Test the Model:
   poe test
 
-- Pickle Cache Dosyalarını Temizlemek İçin:
+- To Clean Pickle Cache Files:
   poe clean
 
 ----------------------------------------
-3. ALTERNATİF KOMUTLAR (CLI ve Nuitka Derleme)
+3. ALTERNATIVE COMMANDS (CLI and Nuitka Compilation)
 ----------------------------------------
 
-Doğrudan argparse altyapısını kullanarak çalıştırma:
+Running directly using the argparse interface:
 - python main.py --mode train
 - python main.py --mode test
 
-Nuitka derleme komutu:
+Nuitka compilation command:
 - python -m nuitka --standalone --mingw64 --jobs=8 --module-parameter=torch-disable-jit=yes --enable-plugin=no-qt --include-data-file=yolov8n.pt=yolov8n.pt --include-data-file=best_model.pth=best_model.pth --output-dir=dist main.py
