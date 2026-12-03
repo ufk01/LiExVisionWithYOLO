@@ -53,4 +53,4 @@ Running directly using the argparse interface:
 - python main.py --mode test
 
 Nuitka compilation command:
-- python -m nuitka --standalone --mingw64 --jobs=8 --module-parameter=torch-disable-jit=yes --enable-plugin=no-qt --include-data-file=yolov8n.pt=yolov8n.pt --include-data-file=best_model.pth=best_model.pth --output-dir=dist main.py
+- python -m nuitka --standalone --mingw64 --jobs=4 --module-parameter=torch-disable-jit=yes --include-package=torch --include-data-file=yolov8n.pt=yolov8n.pt --include-data-file=best_model.pth=best_model.pth --output-dir=dist --output-filename=live_emotion_detector_app.exe main.py
