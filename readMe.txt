@@ -14,19 +14,19 @@ Creating and activating a virtual environment:
 2. env\Scripts\activate
 
 Installing required Python libraries:
-pip install -r requirements.txt
+python -m pip install -r requirements.txt
 
 Uninstalling required Python libraries:
-pip uninstall -y -r requirements.txt
+python -m pip uninstall -y -r requirements.txt
 
 Installing the poethepoet package for task running (command management):
-pip install poethepoet
+python -m pip install poethepoet
 
 Downloading all dependencies and sub-dependencies into a separate folder (offline_pkgs):
-pip download -r requirements.txt -d offline_pkgs
+python -m pip download -r requirements.txt -d offline_pkgs
 
 Installing strictly from the offline_pkgs folder:
-pip install --no-index --find-links=offline_pkgs -r requirements.txt
+python -m pip install --no-index --find-links=offline_pkgs -r requirements.txt
 
 ----------------------------------------
 2. RUNNING THE PROJECT (Scripts)
