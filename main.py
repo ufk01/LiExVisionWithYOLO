@@ -6,6 +6,7 @@ from test import Test
 from model import HybridLiExMiniXceptionNet
 from detector import FaceDetector
 from enums.config import GlobalValues
+from channel_search import ChannelSearcher
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Hybrid LiExMiniXceptionNet Pipeline")
@@ -13,8 +14,8 @@ if __name__ == "__main__":
         "--mode", 
         type=str, 
         default=GlobalValues.LIVE.value, 
-        choices=[GlobalValues.TRAIN.value, GlobalValues.TEST.value, GlobalValues.CLEAN.value, GlobalValues.LIVE.value], 
-        help="Operation mode: train, test, clean or live"
+        choices=[GlobalValues.TRAIN.value, GlobalValues.TEST.value, GlobalValues.CLEAN.value, GlobalValues.LIVE.value, GlobalValues.SEARCH.value], 
+        help="Operation mode: train, test, clean, live or search"
     )
     args = parser.parse_args()
 
@@ -24,6 +25,18 @@ if __name__ == "__main__":
     elif args.mode == GlobalValues.TEST.value:
         print("=== Test Process Initiated ===", flush=True)
         tester = Test()
+    elif args.mode == GlobalValues.SEARCH.value:
+        print("=== Channel Search Process Initiated ===", flush=True)
+        searcher = ChannelSearcher(
+            candidates=[
+                [16, 32, 64, 128],
+                [24, 48, 72, 96],
+                [24, 48, 96, 128],
+                [32, 64, 128,256]
+            ],
+            epochs=5,
+            save_best_overall=False
+        )
     elif args.mode == GlobalValues.LIVE.value:
         print("=== Application Initiated ===", flush=True)
         device = GlobalValues.DEVICE.value

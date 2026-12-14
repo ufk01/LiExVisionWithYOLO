@@ -32,6 +32,7 @@ class GlobalValues(Enum):
     TEST = "test"
     VALID = "valid"
     LIVE = "live"
+    SEARCH = "search"
     PNG = ".png"
     JPG = ".jpg"
     JPEG = ".jpeg"
