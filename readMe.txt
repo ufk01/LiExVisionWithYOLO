@@ -54,3 +54,11 @@ Running directly using the argparse interface:
 
 Nuitka compilation command:
 - python -m nuitka --standalone --mingw64 --jobs=4 --module-parameter=torch-disable-jit=yes --include-package=torch --include-data-file=yolov8n.pt=yolov8n.pt --include-data-file=best_model.pth=best_model.pth --output-dir=dist --output-filename=live_emotion_detector_app.exe main.py
+
+
+----------------------------------------
+4. Dataset Drive
+----------------------------------------
+
+Path:
+  - https://klemsan-my.sharepoint.com/:u:/r/personal/ufukyilmaz_klemsan_com_tr/_layouts/15/onedrive.aspx?id=%2Fpersonal%2Fufukyilmaz%5Fklemsan%5Fcom%5Ftr%2FDocuments%2FDeep%20Neural%20Learning%20Dataset%2Fdataset%2Ezip&parent=%2Fpersonal%2Fufukyilmaz%5Fklemsan%5Fcom%5Ftr%2FDocuments%2FDeep%20Neural%20Learning%20Dataset&share=cQorpsXl3qnRQ41dntjA4w33EgUD2xeHDlWVsv5TfumhUqcMhg

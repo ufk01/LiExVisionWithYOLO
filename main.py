@@ -3,12 +3,12 @@ import torch
 import cv2
 from train import Train
 from test import Test
-from model import HybridFERModel
+from model import HybridLiExMiniXceptionNet
 from detector import FaceDetector
 from enums.config import GlobalValues
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description="Hybrid FER Pipeline")
+    parser = argparse.ArgumentParser(description="Hybrid LiExMiniXceptionNet Pipeline")
     parser.add_argument(
         "--mode", 
         type=str, 
@@ -27,7 +27,7 @@ if __name__ == "__main__":
     elif args.mode == GlobalValues.LIVE.value:
         print("=== Application Initiated ===", flush=True)
         device = GlobalValues.DEVICE.value
-        model = HybridFERModel(num_classes=len(GlobalValues.emotion_to_idx()), num_blocks=3).to(device)
+        model = HybridLiExMiniXceptionNet(num_classes=len(GlobalValues.emotion_to_idx())).to(device)
         try:
             model.load_state_dict(torch.load(GlobalValues.SAVE_PATH.value, map_location=device))
             model.eval()

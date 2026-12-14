@@ -3,7 +3,7 @@ import torch.nn as nn
 import torch.optim as optim
 from torch.utils.data import DataLoader
 from dataset import Dataset
-from model import HybridFERModel
+from model import HybridLiExMiniXceptionNet
 from enums.config import GlobalValues
 
 class Train:
@@ -23,7 +23,7 @@ class Train:
         print(f"Dataset loaded -> Train samples: {len(train_dataset)}, Validation samples: {len(val_dataset)}")
         train_loader = DataLoader(train_dataset, batch_size=GlobalValues.BATCH_SIZE.value, shuffle=True, num_workers=2, pin_memory=True)
         val_loader = DataLoader(val_dataset, batch_size=GlobalValues.BATCH_SIZE.value, shuffle=False, num_workers=2, pin_memory=True)
-        model = HybridFERModel(num_classes=len(GlobalValues.emotion_to_idx()), num_blocks=3).to(device)
+        model = HybridLiExMiniXceptionNet(num_classes=len(GlobalValues.emotion_to_idx())).to(device)
         criterion = nn.CrossEntropyLoss()
         optimizer = optim.AdamW(model.parameters(), lr=GlobalValues.LEARNING_RATE.value, weight_decay=1e-4)
         scheduler = optim.lr_scheduler.ReduceLROnPlateau(optimizer, mode=GlobalValues.MIN.value, patience=3, factor=0.5)

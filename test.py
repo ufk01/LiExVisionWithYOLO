@@ -2,7 +2,7 @@ import torch
 import torch.nn as nn
 from torch.utils.data import DataLoader
 from dataset import Dataset
-from model import HybridFERModel
+from model import HybridLiExMiniXceptionNet
 from enums.config import GlobalValues
 
 class Test:
@@ -16,7 +16,7 @@ class Test:
         test_dataset = Dataset(split=GlobalValues.TEST.value)
         print(f"Test Dataset loaded -> Total Test Samples: {len(test_dataset)}")
         test_loader = DataLoader(test_dataset, batch_size=GlobalValues.BATCH_SIZE.value, shuffle=False, num_workers=2, pin_memory=True)
-        model = HybridFERModel(num_classes=len(GlobalValues.emotion_to_idx()), num_blocks=3).to(device)
+        model = HybridLiExMiniXceptionNet(num_classes=len(GlobalValues.emotion_to_idx())).to(device)
         model_path = GlobalValues.SAVE_PATH.value 
         try:
             model.load_state_dict(torch.load(model_path, map_location=device))
