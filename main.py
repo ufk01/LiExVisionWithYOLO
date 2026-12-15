@@ -37,6 +37,7 @@ if __name__ == "__main__":
             epochs=5,
             save_best_overall=False
         )
+        searcher.run()
     elif args.mode == GlobalValues.LIVE.value:
         print("=== Application Initiated ===", flush=True)
         device = GlobalValues.DEVICE.value
