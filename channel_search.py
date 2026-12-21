@@ -101,7 +101,7 @@ class ChannelSearcher:
             pin_memory=(device.type == "cuda"),
         )
 
-        criterion = nn.CrossEntropyLoss()
+        criterion = nn.CrossEntropyLoss(label_smoothing=0.05)
         fieldnames = [
             "channels",
             "num_stages",

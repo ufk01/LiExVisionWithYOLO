@@ -21,10 +21,16 @@ if __name__ == "__main__":
 
     if args.mode == GlobalValues.TRAIN.value or args.mode == GlobalValues.VALID.value:
         print("=== Training Process Initiated ===", flush=True)
-        trainer = Train()
+        trainer = Train(dataset_name=GlobalValues.FER_2013.value)
+        trainer = Train(dataset_name=GlobalValues.AFFECTNET.value)
+        trainer = Train(dataset_name=GlobalValues.CK.value)
+        trainer = Train(dataset_name=GlobalValues.ALL.value)
     elif args.mode == GlobalValues.TEST.value:
         print("=== Test Process Initiated ===", flush=True)
-        tester = Test()
+        tester = Test(model_path=GlobalValues.FER_2013_MODEL_PATH.value, dataset_name=GlobalValues.FER_2013.value, gradcam_samples=True, out_dir=GlobalValues.TEST_FER_2013_MODEL_PATH.value)
+        tester = Test(model_path=GlobalValues.AFFECTNET_MODEL_PATH.value, dataset_name=GlobalValues.AFFECTNET.value, gradcam_samples=True, out_dir=GlobalValues.TEST_AFFECTNET_MODEL_PATH.value)
+        tester = Test(model_path=GlobalValues.CK_MODEL_PATH.value, dataset_name=GlobalValues.CK.value, gradcam_samples=True, out_dir=GlobalValues.TEST_CK_MODEL_PATH.value)
+        tester = Test(model_path=GlobalValues.ALL_MODEL_PATH.value, dataset_name=GlobalValues.ALL.value, gradcam_samples=True, out_dir=GlobalValues.TEST_ALL_MODEL_PATH.value)
     elif args.mode == GlobalValues.SEARCH.value:
         print("=== Channel Search Process Initiated ===", flush=True)
         searcher = ChannelSearcher(
