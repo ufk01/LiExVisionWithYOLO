@@ -43,6 +43,9 @@ using poethepoet with the following commands:
 - To Clean Pickle Cache Files:
   poe clean
 
+- To Run Live Model:
+  poe live
+
 ----------------------------------------
 3. ALTERNATIVE COMMANDS (CLI and Nuitka Compilation)
 ----------------------------------------
