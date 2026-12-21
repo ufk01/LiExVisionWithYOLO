@@ -55,10 +55,10 @@ Running directly using the argparse interface:
 - python main.py --mode test
 
 Nuitka compilation command:
-- python -m nuitka --standalone --msvc=latest --jobs=4 --module-parameter=torch-disable-jit=yes --include-package=torch --include-data-file=yolov8n.pt=yolov8n.pt --include-data-file=checkpoints/best_model_all.pth=best_model_all.pth --output-dir=dist --output-filename=live_emotion_detector_app.exe main.py
+- python -m nuitka --standalone --msvc=latest --jobs=2 --nofollow-import-to=torch.testing --nofollow-import-to=torch.distributed --nofollow-import-to=*.tests --nofollow-import-to=*.testing --noinclude-pytest=nofollow --noinclude-IPython=nofollow --module-parameter=torch-disable-jit=yes --include-package-data=ultralytics --include-data-file=yolov8n.pt=yolov8n.pt --include-data-file=checkpoints/best_model_all.pth=best_model_all.pth --output-dir=dist --output-filename=live_emotion_detector_app.exe main.py
 
 ----------------------------------------
-4. Dataset Drive
+4. Dataset and Nuitka .exe Drive
 ----------------------------------------
 
 Path:
