@@ -1,5 +1,4 @@
-========================================
- Hybrid FER (Facial Emotion Recognition)
+Hybrid FER (Facial Emotion Recognition)
 ========================================
 
 This project is a modular deep learning pipeline combining the FER2013,
