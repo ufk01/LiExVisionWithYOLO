@@ -49,7 +49,7 @@ if __name__ == "__main__":
         device = GlobalValues.DEVICE.value
         model = HybridLiExMiniXceptionNet(num_classes=len(GlobalValues.emotion_to_idx())).to(device)
         try:
-            model.load_state_dict(torch.load(GlobalValues.SAVE_PATH.value, map_location=device))
+            model.load_state_dict(torch.load(GlobalValues.ALL_MODEL_PATH.value, map_location=device))
             model.eval()
             print(f"-> Model weights successfully loaded from {GlobalValues.SAVE_PATH.value} and eval applied.")
         except Exception as e:
