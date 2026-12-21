@@ -4,8 +4,9 @@ from enum import Enum, unique
 @unique
 class GlobalValues(Enum):
     BATCH_SIZE = 64
-    LEARNING_RATE = 0.001
-    EPOCHS = 25
+    LEARNING_RATE = 1.5e-3
+    WEIGHT_DECAY = 1e-2
+    EPOCHS = 35
     IMAGE_SIZE = (48, 48)
     ANGRY = "angry"
     DISGUST = "disgust"
@@ -32,6 +33,7 @@ class GlobalValues(Enum):
     TEST = "test"
     VALID = "valid"
     LIVE = "live"
+    SEARCH = "search"
     PNG = ".png"
     JPG = ".jpg"
     JPEG = ".jpeg"
@@ -46,7 +48,15 @@ class GlobalValues(Enum):
     RB = "rb"
     WB = "wb"
     MIN = "min"
-    SAVE_PATH = "best_model.pth"
+    SAVE_PATH = "checkpoints/best_model.pth"
+    AFFECTNET_MODEL_PATH = "checkpoints/best_model_affectnet.pth" 
+    FER_2013_MODEL_PATH = "checkpoints/best_model_fer2013.pth"
+    CK_MODEL_PATH = "checkpoints/best_model_ck.pth"
+    ALL_MODEL_PATH = "checkpoints/best_model_all.pth"
+    TEST_AFFECTNET_MODEL_PATH = "best_test_model_affectnet.pth"
+    TEST_FER_2013_MODEL_PATH = "best_test_model_fer2013.pth"
+    TEST_CK_MODEL_PATH = "best_test_model_ck.pth"
+    TEST_ALL_MODEL_PATH = "best_test_model_all.pth"
     L = "L"
     R = "r"
     MODE = '--mode'
@@ -55,6 +65,10 @@ class GlobalValues(Enum):
     YOLO_MODEL_PATH = "yolov8n.pt"
     ANALYZING = "Analyzing..."
     WINDOW_NAME = "Live Detection"
+    FER_2013 = "fer2013"
+    AFFECTNET = "affectnet"
+    CK = "ck"
+    ALL = "all"
 
 
     @classmethod

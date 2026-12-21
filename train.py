@@ -1,73 +1,230 @@
+import json
+import os
+import numpy as np
 import torch
 import torch.nn as nn
 import torch.optim as optim
 from torch.utils.data import DataLoader
+
 from dataset import Dataset
-from model import HybridFERModel
 from enums.config import GlobalValues
+from model import HybridLiExMiniXceptionNet, build_scheduler, predict_with_tta
+
+
+def compute_multiclass_ap(probs: np.ndarray, targets: np.ndarray, num_classes: int, idx_to_class: dict[int, str]):
+    per_class_ap = {}
+    aps = []
+    for c in range(num_classes):
+        name = idx_to_class.get(c, str(c))
+        y_true = (targets == c).astype(np.int32)
+        if y_true.sum() == 0:
+            per_class_ap[name] = float("nan")
+            continue
+        order = np.argsort(-probs[:, c])
+        y_true = y_true[order]
+        tp = np.cumsum(y_true)
+        fp = np.cumsum(1 - y_true)
+        prec = tp / np.maximum(tp + fp, 1)
+        rec = tp / y_true.sum()
+        mrec = np.concatenate(([0.0], rec, [1.0]))
+        mpre = np.concatenate(([0.0], prec, [0.0]))
+        for i in range(mpre.size - 1, 0, -1):
+            mpre[i - 1] = np.maximum(mpre[i - 1], mpre[i])
+        idx = np.where(mrec[1:] != mrec[:-1])[0]
+        ap = float(np.sum((mrec[idx + 1] - mrec[idx]) * mpre[idx + 1]))
+        per_class_ap[name] = round(ap * 100.0, 2)
+        aps.append(ap)
+    return (float(np.mean(aps)) if aps else 0.0), per_class_ap
+
+
+def compute_conf_metrics(preds: np.ndarray, targets: np.ndarray, num_classes: int, idx_to_class: dict[int, str]):
+    conf = np.zeros((num_classes, num_classes), dtype=np.int64)
+    for t, p in zip(targets, preds):
+        if 0 <= t < num_classes and 0 <= p < num_classes:
+            conf[t, p] += 1
+
+    per_class_f1 = {}
+    per_class_recall = {}
+    f1s, recalls = [], []
+
+    for c in range(num_classes):
+        name = idx_to_class.get(c, str(c))
+        tp = conf[c, c]
+        fp = conf[:, c].sum() - tp
+        fn = conf[c, :].sum() - tp
+        prec = tp / max(1, tp + fp)
+        rec = tp / max(1, tp + fn)
+        f1 = (2 * prec * rec / (prec + rec)) if (prec + rec) > 0 else 0.0
+        per_class_f1[name] = round(float(f1 * 100.0), 2)
+        per_class_recall[name] = round(float(rec * 100.0), 2)
+        if (tp + fn) > 0:
+            recalls.append(rec)
+            f1s.append(f1)
+
+    macro_f1 = float(np.mean(f1s)) if f1s else 0.0
+    balanced_acc = float(np.mean(recalls)) if recalls else 0.0
+    return conf, macro_f1, balanced_acc, per_class_f1, per_class_recall
+
+
+def compute_class_weights(dataset, num_classes: int, device: torch.device, power: float = 0.5):
+    counts = np.zeros(num_classes, dtype=np.float32)
+    for i in range(len(dataset)):
+        _, y = dataset[i]
+        y_idx = int(y.item() if torch.is_tensor(y) else y)
+        if 0 <= y_idx < num_classes:
+            counts[y_idx] += 1.0
+    weights = np.where(counts > 0, (counts.max() / np.maximum(counts, 1.0)) ** power, 1.0)
+    weights = np.clip(weights, 0.5, 3.0)
+    return torch.tensor(weights, dtype=torch.float32, device=device)
+
 
 class Train:
+    def __init__(
+        self,
+        dataset_name=GlobalValues.FER_2013.value if hasattr(GlobalValues, "FER_2013") else "fer2013",
+        epochs: int | None = None,
+        use_class_weights: bool = True,
+        use_tta_val: bool = True,
+        channels: list[int] | None = None,
+    ):
+        self.dataset_name = str(dataset_name).lower().strip()
+        self.epochs = int(epochs or GlobalValues.EPOCHS.value)
+        self.use_class_weights = use_class_weights
+        self.use_tta_val = use_tta_val
+        self.channels = channels or [24, 48, 96, 128]
+        self._train_model()
 
-    def __init__(self):
-        print(f"--> Train process is started.", flush=True)
-        self._train_modal()
-        print(f"--> Train process is finished.", flush=True)
+    def _save_path(self) -> str:
+        base = getattr(GlobalValues, "SAVE_PATH", None)
+        base_save = base.value if base is not None else "checkpoints/best_model.pth"
+        root, ext = os.path.splitext(base_save)
+        return f"{root}_{self.dataset_name}{ext or '.pth'}"
 
-    def _train_modal(self):
-        """
-        Eğitim modelinin temelini oluşturur ve yeni split Dataset yapılarını kullanır.
-        """
-        device = GlobalValues.DEVICE.value
-        train_dataset = Dataset(split=GlobalValues.TRAIN.value)
-        val_dataset = Dataset(split=GlobalValues.VALID.value)  
-        print(f"Dataset loaded -> Train samples: {len(train_dataset)}, Validation samples: {len(val_dataset)}")
-        train_loader = DataLoader(train_dataset, batch_size=GlobalValues.BATCH_SIZE.value, shuffle=True, num_workers=2, pin_memory=True)
-        val_loader = DataLoader(val_dataset, batch_size=GlobalValues.BATCH_SIZE.value, shuffle=False, num_workers=2, pin_memory=True)
-        model = HybridFERModel(num_classes=len(GlobalValues.emotion_to_idx()), num_blocks=3).to(device)
-        criterion = nn.CrossEntropyLoss()
-        optimizer = optim.AdamW(model.parameters(), lr=GlobalValues.LEARNING_RATE.value, weight_decay=1e-4)
-        scheduler = optim.lr_scheduler.ReduceLROnPlateau(optimizer, mode=GlobalValues.MIN.value, patience=3, factor=0.5)
-        best_val_acc = 0.0
-        print("Starting training loop...", flush=True)
-        for epoch in range(GlobalValues.EPOCHS.value):
+    def _train_model(self):
+        device = torch.device(GlobalValues.DEVICE.value)
+        train_ds = Dataset(split=GlobalValues.TRAIN.value, dataset_name=self.dataset_name)
+        val_ds = Dataset(split=GlobalValues.VALID.value, dataset_name=self.dataset_name)
+
+        labels_all = [int((train_ds[i][1].item() if torch.is_tensor(train_ds[i][1]) else train_ds[i][1])) for i in range(len(train_ds))]
+        num_classes = max(labels_all) + 1
+        idx_to_class = (
+            {v: k for k, v in GlobalValues.emotion_to_idx().items()}
+            if hasattr(GlobalValues, "emotion_to_idx")
+            else {i: str(i) for i in range(num_classes)}
+        )
+
+        train_loader = DataLoader(train_ds, batch_size=GlobalValues.BATCH_SIZE.value, shuffle=True, num_workers=2, pin_memory=True)
+        val_loader = DataLoader(val_ds, batch_size=GlobalValues.BATCH_SIZE.value, shuffle=False, num_workers=2, pin_memory=True)
+
+        model = HybridLiExMiniXceptionNet(in_channels=1, num_classes=num_classes, channels=self.channels, dropout=0.4).to(device)
+
+        weight = compute_class_weights(train_ds, num_classes, device, power=0.5) if self.use_class_weights else None
+        criterion = nn.CrossEntropyLoss(weight=weight, label_smoothing=0.05)
+        val_ce = nn.CrossEntropyLoss()
+
+        wd = GlobalValues.WEIGHT_DECAY.value if hasattr(GlobalValues, "WEIGHT_DECAY") else 1e-2
+        optimizer = optim.AdamW(model.parameters(), lr=GlobalValues.LEARNING_RATE.value, weight_decay=wd)
+        scheduler = build_scheduler(optimizer, epochs=self.epochs, warmup_epochs=3)
+        scaler = torch.amp.GradScaler("cuda", enabled=(device.type == "cuda"))
+
+        save_path = self._save_path()
+        os.makedirs(os.path.dirname(save_path) or ".", exist_ok=True)
+
+        best_score = -1.0
+        history = []
+
+        for epoch in range(self.epochs):
             model.train()
-            running_loss = 0.0
-            correct_train = 0
-            total_train = 0
-            for images, labels in train_loader:
-                images, labels = images.to(device), labels.to(device)
-                optimizer.zero_grad()
-                outputs = model(images)
-                loss = criterion(outputs, labels)
-                loss.backward()
-                optimizer.step()
-                running_loss += loss.item() * images.size(0)
-                _, predicted = outputs.max(1)
-                total_train += labels.size(0)
-                correct_train += predicted.eq(labels).sum().item()
-            epoch_train_loss = running_loss / len(train_loader.dataset)
-            epoch_train_acc = correct_train / total_train
+            tr_loss = tr_correct = tr_total = 0
+
+            for x, y in train_loader:
+                x, y = x.to(device, non_blocking=True), y.to(device, non_blocking=True)
+                optimizer.zero_grad(set_to_none=True)
+                with torch.amp.autocast("cuda", enabled=(device.type == "cuda")):
+                    logits = model(x)
+                    loss = criterion(logits, y)
+                scaler.scale(loss).backward()
+                scaler.unscale_(optimizer)
+                torch.nn.utils.clip_grad_norm_(model.parameters(), max_norm=2.0)
+                scaler.step(optimizer)
+                scaler.update()
+
+                tr_loss += loss.item() * y.size(0)
+                tr_correct += logits.argmax(1).eq(y).sum().item()
+                tr_total += y.size(0)
+
+            scheduler.step()
+
             model.eval()
-            val_loss = 0.0
-            correct_val = 0
-            total_val = 0
+            va_loss = va_correct = va_total = 0
+            probs_list, targets_list = [], []
             with torch.no_grad():
-                for images, labels in val_loader:
-                    images, labels = images.to(device), labels.to(device)
-                    outputs = model(images)
-                    loss = criterion(outputs, labels)
-                    val_loss += loss.item() * images.size(0)
-                    _, predicted = outputs.max(1)
-                    total_val += labels.size(0)
-                    correct_val += predicted.eq(labels).sum().item()
-            epoch_val_loss = val_loss / len(val_loader.dataset)
-            epoch_val_acc = correct_val / total_val
-            scheduler.step(epoch_val_loss)
-            print(f"Epoch [{epoch+1}/{GlobalValues.EPOCHS.value}] | "
-                  f"Train Loss: {epoch_train_loss:.4f} | Train Acc: {epoch_train_acc*100:.2f}% | "
-                  f"Val Loss: {epoch_val_loss:.4f} | Val Acc: {epoch_val_acc*100:.2f}%", flush=True)
-            if epoch_val_acc > best_val_acc:
-                best_val_acc = epoch_val_acc
-                torch.save(model.state_dict(), GlobalValues.SAVE_PATH.value)
-                print(f"--> Saved new best model with Validation Accuracy: {best_val_acc*100:.2f}%", flush=True)
-        print(f"Training completed! Best Validation Accuracy: {best_val_acc*100:.2f}%")
+                for x, y in val_loader:
+                    x, y = x.to(device, non_blocking=True), y.to(device, non_blocking=True)
+                    logits = model(x)
+                    va_loss += val_ce(logits, y).item() * y.size(0)
+
+                    probs = predict_with_tta(model, x, use_flip_tta=self.use_tta_val).cpu().numpy()
+                    preds = probs.argmax(axis=1)
+                    y_np = y.cpu().numpy()
+                    va_correct += (preds == y_np).sum()
+                    va_total += len(y_np)
+                    probs_list.append(probs)
+                    targets_list.append(y_np)
+
+            probs_np = np.concatenate(probs_list, axis=0)
+            targets_np = np.concatenate(targets_list, axis=0)
+            preds_np = probs_np.argmax(axis=1)
+
+            val_loss = va_loss / max(1, va_total)
+            val_acc = va_correct / max(1, va_total)
+            macro_ap, per_class_ap = compute_multiclass_ap(probs_np, targets_np, num_classes, idx_to_class)
+            conf, macro_f1, balanced_acc, per_class_f1, per_class_recall = compute_conf_metrics(
+                preds_np, targets_np, num_classes, idx_to_class
+            )
+
+            score = 0.4 * val_acc + 0.3 * macro_ap + 0.3 * macro_f1
+
+            rec = {
+                "epoch": epoch + 1,
+                "train_loss": round(tr_loss / max(1, tr_total), 4),
+                "train_acc_pct": round(tr_correct / max(1, tr_total) * 100.0, 2),
+                "val_loss": round(val_loss, 4),
+                "val_acc_pct": round(val_acc * 100.0, 2),
+                "val_balanced_acc_pct": round(balanced_acc * 100.0, 2),
+                "val_macro_f1_pct": round(macro_f1 * 100.0, 2),
+                "val_macro_ap_pct": round(macro_ap * 100.0, 2),
+                "lr": optimizer.param_groups[0]["lr"],
+            }
+            history.append(rec)
+
+            if score > best_score:
+                best_score = score
+                torch.save(model.state_dict(), save_path)
+                metrics = {
+                    "dataset": self.dataset_name,
+                    "best_epoch": epoch + 1,
+                    "best_val_loss": rec["val_loss"],
+                    "best_val_acc_pct": rec["val_acc_pct"],
+                    "best_val_balanced_acc_pct": rec["val_balanced_acc_pct"],
+                    "best_val_macro_f1_pct": rec["val_macro_f1_pct"],
+                    "best_val_macro_ap_pct": rec["val_macro_ap_pct"],
+                    "per_class_ap_pct": per_class_ap,
+                    "per_class_f1_pct": per_class_f1,
+                    "per_class_recall_pct": per_class_recall,
+                    "confusion_matrix": conf.tolist(),
+                }
+                with open(os.path.splitext(save_path)[0] + "_metrics.json", "w", encoding="utf-8") as f:
+                    json.dump(metrics, f, ensure_ascii=False, indent=2)
+
+            print(
+                f"[{self.dataset_name}] Ep {epoch+1}/{self.epochs} | "
+                f"TrLoss: {rec['train_loss']:.4f} | TrAcc: {rec['train_acc_pct']:.2f}% | "
+                f"VaLoss: {rec['val_loss']:.4f} | VaAcc: {rec['val_acc_pct']:.2f}% | "
+                f"BalAcc: {rec['val_balanced_acc_pct']:.2f}% | F1: {rec['val_macro_f1_pct']:.2f}% | "
+                f"AP: {rec['val_macro_ap_pct']:.2f}%",
+                flush=True,
+            )
+
+        with open(os.path.splitext(save_path)[0] + "_history.json", "w", encoding="utf-8") as f:
+            json.dump(history, f, ensure_ascii=False, indent=2)
