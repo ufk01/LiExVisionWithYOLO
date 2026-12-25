@@ -5,3 +5,30 @@ test = "python main.py --mode test"
 live = "python main.py --mode live"
 clean = "python -c \"import glob, os; [os.remove(f) for f in glob.glob('*.pkl')]; print('-> Cached pickle files have been cleared.')\""
 search = "python -u main.py --mode search"
+
+# Nuitka derleme
+nuitka = """
+python -m nuitka
+  --standalone
+  --msvc=latest
+  --jobs=2
+  --nofollow-import-to=torch.testing
+  --nofollow-import-to=*.tests
+  --nofollow-import-to=*.testing
+  --noinclude-pytest=nofollow
+  --noinclude-IPython=nofollow
+  --module-parameter=torch-disable-jit=yes
+  --include-package-data=ultralytics
+  --include-data-file=yolov8n.pt=yolov8n.pt
+  --include-data-file=checkpoints/best_model_all.pth=best_model_all.pth
+  --output-dir=dist
+  --output-filename=live_emotion_detector_app.exe
+  main.py
+"""
+
+# EV Code Signing görevleri
+sign-dry = "python -u main.py --mode code_sign_ev --dry-run"
+sign = "python -u main.py --mode code_sign_ev --verify --continue-on-error"
+
+# Derleme + EV imzalama zinciri
+release = { sequence = ["nuitka", "sign"] }

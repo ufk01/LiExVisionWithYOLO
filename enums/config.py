@@ -34,6 +34,7 @@ class GlobalValues(Enum):
     VALID = "valid"
     LIVE = "live"
     SEARCH = "search"
+    CODE_SIGN_EV = "code sign ev"
     PNG = ".png"
     JPG = ".jpg"
     JPEG = ".jpeg"
@@ -69,6 +70,10 @@ class GlobalValues(Enum):
     AFFECTNET = "affectnet"
     CK = "ck"
     ALL = "all"
+    DIST_DIR = r"C:\KLEMSAN\Gazi\Deep Neural Learning\dist"
+    SUBJECT_NAME = "KLEMSAN ELEKTRIK ELEKTRONIK SANAYI VE TICARET ANONIM SIRKETI"
+    TIMESTAMP_URL = "http://timestamp.sectigo.com"
+    SIGN_EXTS = {".exe", ".dll", ".pyd", ".sys"}
 
 
     @classmethod
