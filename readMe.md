@@ -37,58 +37,36 @@ using poethepoet with the following commands:
 - To Start Training (Runs in dev environment only!):
   poe train
 
-- To Validation:
+- To Validation (Runs in dev environment only!):
   poe valid
 
-- To Test the Model:
+- To Test the Model (Runs in dev environment only!):
   poe test
 
-- To Search Channels:
+- To Search Channels (Runs in dev environment only!):
   poe search
 
-- To Clean Pickle Cache Files:
+- To Clean Pickle Cache Files (Runs in dev environment only!):
   poe clean
 
-- To Run Live Model:
-  poe live
-
-- To Compile with Nuitka:
+- To Compile with Nuitka (Runs in dev environment only!):
   poe nuitka
 
-- To Dry-Run EV Code Signing:
+- To Dry-Run EV Code Signing (Runs in dev environment only!):
   poe sign-dry
 
-- To Sign Build Artifacts with EV Code Signing Certificate:
+- To Sign Build Artifacts with EV Code Signing Certificate (Runs in dev environment only!):
   poe sign
 
-- To Build and Sign Release (Nuitka + EV Code Signing):
+- To Build and Sign Release (Nuitka + EV Code Signing) - (Runs in dev environment only!):
   poe release
 
-----------------------------------------
-3. ALTERNATIVE COMMANDS (CLI, EV Signing and Nuitka Compilation)
-----------------------------------------
+- To Run Live Model (Production Level for CMD):
+  poe live
 
-Running directly using the argparse interface:
-- python main.py --mode train
-- python main.py --mode valid
-- python main.py --mode test
-- python main.py --mode live
-- python main.py --mode search
-- python main.py --mode code_sign_ev --dry-run
-- python main.py --mode code_sign_ev --verify --continue-on-error
-
-Nuitka compilation command:
-- python -m nuitka --standalone --msvc=latest --jobs=2 --nofollow-import-to=torch.testing --nofollow-import-to=*.tests --nofollow-import-to=*.testing --noinclude-pytest=nofollow --noinclude-IPython=nofollow --module-parameter=torch-disable-jit=yes --include-package-data=ultralytics --include-data-file=yolov8n.pt=yolov8n.pt --include-data-file=checkpoints/best_model_all.pth=best_model_all.pth --output-dir=dist --output-filename=live_emotion_detector_app.exe main.py
-
-EV Code Signing notes:
-- Signs .exe, .dll, .pyd, and .sys files recursively under:
-  C:\KLEMSAN\Gazi\Deep Neural Learning\dist
-- Subject: KLEMSAN ELEKTRIK ELEKTRONIK SANAYI VE TICARET ANONIM SIRKETI
-- Timestamp server (RFC 3161): http://timestamp.sectigo.com
-- Requires the EV token/certificate to be available in an interactive session.
 
 ----------------------------------------
-4. Dataset and Nuitka .exe Drive
+3. Dataset and Nuitka .exe Drive
 ----------------------------------------
 
 Path:
