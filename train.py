@@ -4,7 +4,7 @@ import numpy as np
 import torch
 import torch.nn as nn
 import torch.optim as optim
-from torch.utils.data import DataLoader
+from torch.utils.data import DataLoader, WeightedRandomSampler
 
 from dataset import Dataset
 from enums.config import GlobalValues
@@ -66,16 +66,31 @@ def compute_conf_metrics(preds: np.ndarray, targets: np.ndarray, num_classes: in
     return conf, macro_f1, balanced_acc, per_class_f1, per_class_recall
 
 
-def compute_class_weights(dataset, num_classes: int, device: torch.device, power: float = 0.5):
+def compute_class_weights_from_labels(labels: list[int], num_classes: int, device: torch.device, power: float = 0.5):
     counts = np.zeros(num_classes, dtype=np.float32)
-    for i in range(len(dataset)):
-        _, y = dataset[i]
-        y_idx = int(y.item() if torch.is_tensor(y) else y)
+    for y_idx in labels:
         if 0 <= y_idx < num_classes:
             counts[y_idx] += 1.0
     weights = np.where(counts > 0, (counts.max() / np.maximum(counts, 1.0)) ** power, 1.0)
     weights = np.clip(weights, 0.5, 3.0)
     return torch.tensor(weights, dtype=torch.float32, device=device)
+
+
+def build_sampler_weights(dataset: Dataset, sampler_mode: str, clamp_ratio: float | None = 4.0) -> torch.Tensor | None:
+    mode = (sampler_mode or "none").lower().strip()
+    if mode == "none":
+        return None
+    if mode in ("inverse_class", "source_balanced"):
+        return dataset.get_sample_weights(mode=mode, clamp_ratio=clamp_ratio)
+    if mode == "hybrid_balanced":
+        w_cls = dataset.get_sample_weights(mode="inverse_class", clamp_ratio=clamp_ratio)
+        w_src = dataset.get_sample_weights(mode="source_balanced", clamp_ratio=clamp_ratio)
+        if len(w_cls) == 0 or len(w_src) == 0:
+            return None
+        w = torch.sqrt(w_cls * w_src)
+        w = w / w.mean()
+        return w
+    raise ValueError(f"Unsupported sampler_mode: '{sampler_mode}'.")
 
 
 class Train:
@@ -86,12 +101,30 @@ class Train:
         use_class_weights: bool = True,
         use_tta_val: bool = True,
         channels: list[int] | None = None,
+        sampler_mode: str | None = None,
+        sampler_clamp_ratio: float = 4.0,
+        loss_weight_power: float = 0.5,
+        label_smoothing: float = 0.05,
     ):
         self.dataset_name = str(dataset_name).lower().strip()
         self.epochs = int(epochs or GlobalValues.EPOCHS.value)
         self.use_class_weights = use_class_weights
         self.use_tta_val = use_tta_val
         self.channels = channels or [24, 48, 96, 128]
+        self.sampler_clamp_ratio = sampler_clamp_ratio
+        self.loss_weight_power = loss_weight_power
+        self.label_smoothing = label_smoothing
+
+        if sampler_mode is None:
+            if self.dataset_name == "ck":
+                self.sampler_mode = "inverse_class"
+            elif self.dataset_name == "all":
+                self.sampler_mode = "hybrid_balanced"
+            else:
+                self.sampler_mode = "none"
+        else:
+            self.sampler_mode = str(sampler_mode).lower().strip()
+
         self._train_model()
 
     def _save_path(self) -> str:
@@ -105,21 +138,59 @@ class Train:
         train_ds = Dataset(split=GlobalValues.TRAIN.value, dataset_name=self.dataset_name)
         val_ds = Dataset(split=GlobalValues.VALID.value, dataset_name=self.dataset_name)
 
-        labels_all = [int((train_ds[i][1].item() if torch.is_tensor(train_ds[i][1]) else train_ds[i][1])) for i in range(len(train_ds))]
-        num_classes = max(labels_all) + 1
+        train_dist = train_ds.get_distribution_summary(print_report=True)
+        val_dist = val_ds.get_distribution_summary(print_report=True)
+
+        labels_all = train_ds.get_labels()
+        num_classes = max(labels_all) + 1 if labels_all else len(GlobalValues.emotion_to_idx())
         idx_to_class = (
             {v: k for k, v in GlobalValues.emotion_to_idx().items()}
             if hasattr(GlobalValues, "emotion_to_idx")
             else {i: str(i) for i in range(num_classes)}
         )
 
-        train_loader = DataLoader(train_ds, batch_size=GlobalValues.BATCH_SIZE.value, shuffle=True, num_workers=2, pin_memory=True)
-        val_loader = DataLoader(val_ds, batch_size=GlobalValues.BATCH_SIZE.value, shuffle=False, num_workers=2, pin_memory=True)
+        sample_weights = build_sampler_weights(train_ds, self.sampler_mode, clamp_ratio=self.sampler_clamp_ratio)
+        if sample_weights is not None and len(sample_weights) > 0:
+            sampler = WeightedRandomSampler(
+                weights=sample_weights,
+                num_samples=len(train_ds),
+                replacement=True,
+            )
+            shuffle = False
+            print(f"[{self.dataset_name}] WeightedRandomSampler active (mode={self.sampler_mode}).", flush=True)
+        else:
+            sampler = None
+            shuffle = True
 
-        model = HybridLiExMiniXceptionNet(in_channels=1, num_classes=num_classes, channels=self.channels, dropout=0.4).to(device)
+        train_loader = DataLoader(
+            train_ds,
+            batch_size=GlobalValues.BATCH_SIZE.value,
+            shuffle=shuffle,
+            sampler=sampler,
+            num_workers=2,
+            pin_memory=True,
+        )
+        val_loader = DataLoader(
+            val_ds,
+            batch_size=GlobalValues.BATCH_SIZE.value,
+            shuffle=False,
+            num_workers=2,
+            pin_memory=True,
+        )
 
-        weight = compute_class_weights(train_ds, num_classes, device, power=0.5) if self.use_class_weights else None
-        criterion = nn.CrossEntropyLoss(weight=weight, label_smoothing=0.05)
+        model = HybridLiExMiniXceptionNet(
+            in_channels=1,
+            num_classes=num_classes,
+            channels=self.channels,
+            dropout=0.4,
+        ).to(device)
+
+        weight = (
+            compute_class_weights_from_labels(labels_all, num_classes, device, power=self.loss_weight_power)
+            if self.use_class_weights
+            else None
+        )
+        criterion = nn.CrossEntropyLoss(weight=weight, label_smoothing=self.label_smoothing)
         val_ce = nn.CrossEntropyLoss()
 
         wd = GlobalValues.WEIGHT_DECAY.value if hasattr(GlobalValues, "WEIGHT_DECAY") else 1e-2
@@ -183,7 +254,8 @@ class Train:
                 preds_np, targets_np, num_classes, idx_to_class
             )
 
-            score = 0.4 * val_acc + 0.3 * macro_ap + 0.3 * macro_f1
+            # CK+ gibi dengesiz setlerde Macro-F1 ve Balanced Acc ile seçim
+            score = 0.20 * val_acc + 0.35 * macro_f1 + 0.25 * balanced_acc + 0.20 * macro_ap
 
             rec = {
                 "epoch": epoch + 1,
@@ -204,11 +276,21 @@ class Train:
                 metrics = {
                     "dataset": self.dataset_name,
                     "best_epoch": epoch + 1,
+                    "best_selection_score": round(float(score), 5),
                     "best_val_loss": rec["val_loss"],
                     "best_val_acc_pct": rec["val_acc_pct"],
                     "best_val_balanced_acc_pct": rec["val_balanced_acc_pct"],
                     "best_val_macro_f1_pct": rec["val_macro_f1_pct"],
                     "best_val_macro_ap_pct": rec["val_macro_ap_pct"],
+                    "sampling_config": {
+                        "sampler_mode": self.sampler_mode,
+                        "sampler_clamp_ratio": self.sampler_clamp_ratio,
+                        "use_class_weights": self.use_class_weights,
+                        "loss_weight_power": self.loss_weight_power,
+                        "label_smoothing": self.label_smoothing,
+                    },
+                    "train_distribution": train_dist,
+                    "val_distribution": val_dist,
                     "per_class_ap_pct": per_class_ap,
                     "per_class_f1_pct": per_class_f1,
                     "per_class_recall_pct": per_class_recall,

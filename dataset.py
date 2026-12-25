@@ -1,3 +1,4 @@
+from collections import Counter
 import os
 import torch
 import pickle
@@ -11,8 +12,12 @@ from enums.config import GlobalValues
 
 
 class Dataset(TorchDataset):
-    SUPPORTED_DATASETS = (GlobalValues.FER_2013.value, GlobalValues.AFFECTNET.value, 
-                          GlobalValues.CK.value, GlobalValues.ALL.value)
+    SUPPORTED_DATASETS = (
+        GlobalValues.FER_2013.value,
+        GlobalValues.AFFECTNET.value,
+        GlobalValues.CK.value,
+        GlobalValues.ALL.value,
+    )
 
     def __init__(self, split=GlobalValues.TRAIN.value, dataset_name=GlobalValues.FER_2013.value):
         self.split = split
@@ -32,14 +37,14 @@ class Dataset(TorchDataset):
                 transforms.RandomRotation(degrees=8),
                 transforms.ColorJitter(brightness=0.1, contrast=0.1),
                 transforms.ToTensor(),
-                transforms.Normalize(mean=[0.5], std=[0.5])
+                transforms.Normalize(mean=[0.5], std=[0.5]),
             ])
         elif self.split in (GlobalValues.VALID.value, GlobalValues.TEST.value):
             self.transform_pipeline = transforms.Compose([
                 transforms.Grayscale(num_output_channels=1),
                 transforms.Resize(GlobalValues.IMAGE_SIZE.value),
                 transforms.ToTensor(),
-                transforms.Normalize(mean=[0.5], std=[0.5])
+                transforms.Normalize(mean=[0.5], std=[0.5]),
             ])
         else:
             raise ValueError(
@@ -68,18 +73,18 @@ class Dataset(TorchDataset):
         if os.path.exists(self.cache_file):
             print(
                 f"Loading [{self.dataset_name}] {self.split} samples from cache ({self.cache_file})...",
-                flush=True
+                flush=True,
             )
             with open(self.cache_file, GlobalValues.RB.value) as f:
                 self.samples = pickle.load(f)
             print(
                 f"--> Successfully loaded {len(self.samples)} [{self.dataset_name}] {self.split} samples from cache.",
-                flush=True
+                flush=True,
             )
         else:
             print(
                 f"Cache file ({self.cache_file}) not found! Starting scan for [{self.dataset_name}] ({self.split})...",
-                flush=True
+                flush=True,
             )
             self._load_selected_dataset()
             self._save_cache()
@@ -127,7 +132,7 @@ class Dataset(TorchDataset):
                         if img_path.lower().endswith((
                             GlobalValues.PNG.value,
                             GlobalValues.JPG.value,
-                            GlobalValues.JPEG.value
+                            GlobalValues.JPEG.value,
                         )):
                             self.samples.append((GlobalValues.PATH.value, img_path, class_idx))
 
@@ -188,10 +193,114 @@ class Dataset(TorchDataset):
 
             print(
                 f"-> Total Loaded [{self.dataset_name}] {self.split} Samples: {len(self.samples)}",
-                flush=True
+                flush=True,
             )
         except Exception as e:
             print(f"Load Dataset Critical Error: {e}", flush=True)
+
+    # --- Yardımcı İstatistik ve Örnekleme Metotları ---
+    def _infer_sample_source(self, data_type, content):
+        """Cache şemasını değiştirmeden örnek kaynağını (fer2013/affectnet/ck) çıkarır."""
+        if data_type != GlobalValues.PATH.value or not isinstance(content, str):
+            return self.dataset_name if self.dataset_name != GlobalValues.ALL.value else "tensor"
+
+        norm_path = os.path.normpath(content).lower()
+        candidates = {
+            "fer2013": [self.fer_root_dir, self.fer_train_dir, self.fer_valid_dir, self.fer_test_dir],
+            "affectnet": [self.affect_root_dir, self.affect_train_dir, self.affect_valid_dir, self.affect_test_dir],
+            "ck": [self.ck_root_dir, self.ck_train_dir, self.ck_valid_dir, self.ck_test_dir],
+        }
+        for source, dirs in candidates.items():
+            for d in dirs:
+                if d:
+                    norm_d = os.path.normpath(d).lower()
+                    if norm_path.startswith(norm_d + os.sep) or source in norm_path:
+                        return source
+        return "unknown"
+
+    def get_labels(self):
+        """Tüm örneklerin etiket listesini döner."""
+        return [int(label) for _, _, label in self.samples]
+
+    def get_class_counts(self, include_names=True):
+        """Sınıf bazlı örnek sayılarını döner."""
+        counts = Counter(self.get_labels())
+        idx_to_emotion = GlobalValues.idx_to_emotion()
+        ordered_indices = sorted(set(idx_to_emotion.keys()) | set(counts.keys()))
+
+        result = {}
+        for idx in ordered_indices:
+            key = idx_to_emotion.get(idx, str(idx)) if include_names else idx
+            result[key] = int(counts.get(idx, 0))
+        return result
+
+    def get_source_counts(self):
+        """Kaynak (fer2013, affectnet, ck) bazlı örnek sayılarını döner."""
+        source_counts = Counter(
+            self._infer_sample_source(data_type, content)
+            for data_type, content, _ in self.samples
+        )
+        return dict(source_counts)
+
+    def get_distribution_summary(self, print_report=True):
+        """Toplam, kaynak ve sınıf dağılımlarını tek sözlükte döner."""
+        total = len(self.samples)
+        class_counts = self.get_class_counts(include_names=True)
+        source_counts = self.get_source_counts()
+
+        class_ratios = {
+            name: round((cnt / total) * 100.0, 2) if total > 0 else 0.0
+            for name, cnt in class_counts.items()
+        }
+        source_ratios = {
+            src: round((cnt / total) * 100.0, 2) if total > 0 else 0.0
+            for src, cnt in source_counts.items()
+        }
+
+        summary = {
+            "dataset_name": self.dataset_name,
+            "split": self.split,
+            "total": total,
+            "source_counts": source_counts,
+            "source_ratios_pct": source_ratios,
+            "class_counts": class_counts,
+            "class_ratios_pct": class_ratios,
+        }
+
+        if print_report:
+            print(
+                f"[{self.dataset_name} | {self.split}] total={total} | "
+                f"sources={source_counts} | classes={class_counts}",
+                flush=True,
+            )
+        return summary
+
+    def get_sample_weights(self, mode="inverse_class", clamp_ratio=None):
+        """WeightedRandomSampler için örnek ağırlık tensörü üretir."""
+        if not self.samples:
+            return torch.empty(0, dtype=torch.double)
+
+        labels = self.get_labels()
+        class_counts = Counter(labels)
+
+        if mode == "inverse_class":
+            class_weights = {cls: 1.0 / cnt for cls, cnt in class_counts.items() if cnt > 0}
+            weights = np.array([class_weights[lbl] for lbl in labels], dtype=np.float64)
+        elif mode == "source_balanced":
+            sources = [self._infer_sample_source(dt, cnt) for dt, cnt, _ in self.samples]
+            source_counts = Counter(sources)
+            source_weights = {src: 1.0 / cnt for src, cnt in source_counts.items() if cnt > 0}
+            weights = np.array([source_weights[src] for src in sources], dtype=np.float64)
+        else:
+            raise ValueError(f"Unsupported weight mode: '{mode}'. Use 'inverse_class' or 'source_balanced'.")
+
+        if clamp_ratio is not None and clamp_ratio > 0:
+            median_w = np.median(weights)
+            if median_w > 0:
+                weights = np.clip(weights, median_w / clamp_ratio, median_w * clamp_ratio)
+
+        weights = weights / weights.mean()
+        return torch.as_tensor(weights, dtype=torch.double)
 
     def _csv_ck_dataset(self, csv_path):
         if csv_path and os.path.exists(csv_path):
@@ -251,7 +360,7 @@ class Dataset(TorchDataset):
             if not img_name.lower().endswith((
                 GlobalValues.PNG.value,
                 GlobalValues.JPG.value,
-                GlobalValues.JPEG.value
+                GlobalValues.JPEG.value,
             )):
                 continue
             base_name, _ = os.path.splitext(img_name)
@@ -283,7 +392,7 @@ class Dataset(TorchDataset):
 
         print(
             f"-> AffectNet classification is successful: {success_count}, Skipped: {skipped_count}",
-            flush=True
+            flush=True,
         )
 
     def __len__(self):

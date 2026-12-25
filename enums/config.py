@@ -74,6 +74,7 @@ class GlobalValues(Enum):
     SUBJECT_NAME = "KLEMSAN ELEKTRIK ELEKTRONIK SANAYI VE TICARET ANONIM SIRKETI"
     TIMESTAMP_URL = "http://timestamp.sectigo.com"
     SIGN_EXTS = {".exe", ".dll", ".pyd", ".sys"}
+    SIGNTOOL_PATH = "SIGNTOOL_PATH"
 
 
     @classmethod

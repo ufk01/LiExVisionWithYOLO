@@ -63,12 +63,23 @@ def compute_classification_metrics(conf: np.ndarray, num_classes: int, idx_to_cl
     pe = float(np.sum(conf.sum(axis=0) * conf.sum(axis=1))) / float(total * total)
     kappa = (po - pe) / (1.0 - pe) if (1.0 - pe) > 1e-12 else 0.0
 
+    class_to_idx = {v: k for k, v in idx_to_class.items()}
+    sad_idx = class_to_idx.get("sad")
+    neutral_idx = class_to_idx.get("neutral")
+    sad_neutral_conf = None
+    if sad_idx is not None and neutral_idx is not None and sad_idx < num_classes and neutral_idx < num_classes:
+        sad_neutral_conf = {
+            "sad_to_neutral": int(conf[sad_idx, neutral_idx]),
+            "neutral_to_sad": int(conf[neutral_idx, sad_idx]),
+        }
+
     return {
         "macro_f1_pct": round(float(np.mean(f1s) * 100.0), 2) if f1s else 0.0,
         "balanced_acc_pct": round(float(np.mean(recalls) * 100.0), 2) if recalls else 0.0,
         "cohens_kappa": round(float(kappa), 4),
         "per_class_f1_pct": per_class_f1,
         "per_class_recall_pct": per_class_recall,
+        "sad_neutral_confusion": sad_neutral_conf,
     }
 
 
@@ -255,10 +266,21 @@ class Test:
             "gradcam_high_focus_ratio": float(np.mean([e[0] for e in energies])) if energies else 0.0,
         }
 
+    def _load_state_dict_safe(self, model: nn.Module, device: torch.device):
+        try:
+            state = torch.load(self.model_path, map_location=device, weights_only=True)
+        except Exception:
+            state = torch.load(self.model_path, map_location=device, weights_only=False)
+        if isinstance(state, dict) and "state_dict" in state and isinstance(state["state_dict"], dict):
+            state = state["state_dict"]
+        model.load_state_dict(state)
+
     def _run(self):
         os.makedirs(self.out_dir, exist_ok=True)
         device = torch.device(GlobalValues.DEVICE.value)
         test_ds = Dataset(split=GlobalValues.TEST.value, dataset_name=self.dataset_name)
+        test_dist = test_ds.get_distribution_summary(print_report=False)
+
         loader = DataLoader(
             test_ds,
             batch_size=GlobalValues.BATCH_SIZE.value,
@@ -267,8 +289,8 @@ class Test:
             pin_memory=True,
         )
 
-        labels_all = [int((test_ds[i][1].item() if torch.is_tensor(test_ds[i][1]) else test_ds[i][1])) for i in range(len(test_ds))]
-        num_classes = max(labels_all) + 1
+        labels_all = test_ds.get_labels()
+        num_classes = max(labels_all) + 1 if labels_all else len(GlobalValues.emotion_to_idx())
         idx_to_class = (
             {v: k for k, v in GlobalValues.emotion_to_idx().items()}
             if hasattr(GlobalValues, "emotion_to_idx")
@@ -276,8 +298,7 @@ class Test:
         )
 
         model = HybridLiExMiniXceptionNet(in_channels=1, num_classes=num_classes, channels=self.channels).to(device)
-        state = torch.load(self.model_path, map_location=device, weights_only=True)
-        model.load_state_dict(state)
+        self._load_state_dict_safe(model, device)
         model.eval()
 
         total_params = sum(p.numel() for p in model.parameters())
@@ -327,6 +348,8 @@ class Test:
         summary = {
             "dataset": self.dataset_name,
             "model_path": self.model_path,
+            "test_samples": int(total),
+            "test_distribution": test_dist,
             "input_shape": list(input_shape),
             "device": str(device),
             "total_params": int(total_params),

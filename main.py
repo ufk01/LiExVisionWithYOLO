@@ -94,7 +94,7 @@ def main(args: argparse.Namespace | None = None) -> None:
             (GlobalValues.CK_MODEL_PATH.value, GlobalValues.CK.value, GlobalValues.TEST_CK_MODEL_PATH.value),
             (GlobalValues.ALL_MODEL_PATH.value, GlobalValues.ALL.value, GlobalValues.TEST_ALL_MODEL_PATH.value),
         ):
-            Test(model_path=model_path, dataset_name=dataset, gradcam_samples=True, out_dir=out_dir)
+            Test(model_path=model_path, dataset_name=dataset, save_gradcam=True, gradcam_samples=8, out_dir=out_dir)
     elif args.mode == GlobalValues.SEARCH.value:
         print("=== Channel Search Process Initiated ===", flush=True)
         searcher = ChannelSearcher(

@@ -6,7 +6,7 @@ from enums.config import GlobalValues
 
 
 def find_signtool() -> str:
-    env_path = os.environ.get("SIGNTOOL_PATH")
+    env_path = os.environ.get(GlobalValues.SIGNTOOL_PATH.value)
     if env_path and Path(env_path).exists():
         return env_path
 

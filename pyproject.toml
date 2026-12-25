@@ -11,16 +11,10 @@ nuitka = """
 python -m nuitka
   --standalone
   --msvc=latest
-  --jobs=2
-  --nofollow-import-to=torch.testing
-  --nofollow-import-to=*.tests
-  --nofollow-import-to=*.testing
-  --noinclude-pytest=nofollow
-  --noinclude-IPython=nofollow
-  --module-parameter=torch-disable-jit=yes
-  --include-package-data=ultralytics
+  --jobs=4
+  --windows-console-mode=disable
   --include-data-file=yolov8n.pt=yolov8n.pt
-  --include-data-file=checkpoints/best_model_all.pth=best_model_all.pth
+  --include-data-file=checkpoints/best_model_all.pth=checkpoints/best_model_all.pth
   --output-dir=dist
   --output-filename=live_emotion_detector_app.exe
   main.py
