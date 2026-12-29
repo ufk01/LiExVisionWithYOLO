@@ -70,4 +70,4 @@ using poethepoet with the following commands:
 ----------------------------------------
 
 Path:
-- https://klemsan-my.sharepoint.com/:u:/r/personal/ufukyilmaz_klemsan_com_tr/_layouts/15/onedrive.aspx?id=%2Fpersonal%2Fufukyilmaz%5Fklemsan%5Fcom%5Ftr%2FDocuments%2FDeep%20Neural%20Learning%20Dataset%2Fdataset%2Ezip&parent=%2Fpersonal%2Fufukyilmaz%5Fklemsan%5Fcom%5Ftr%2FDocuments%2FDeep%20Neural%20Learning%20Dataset&share=cQorpsXl3qnRQ41dntjA4w33EgUD2xeHDlWVsv5TfumhUqcMhg
+- https://klemsan-my.sharepoint.com/:u:/r/personal/ufukyilmaz_klemsan_com_tr/_layouts/15/onedrive.aspx?id=%2Fpersonal%2Fufukyilmaz%5Fklemsan%5Fcom%5Ftr%2FDocuments%2FDeep%20Neural%20Learning%20Dataset%2Ffinal%2Fdataset%2Ezip&parent=%2Fpersonal%2Fufukyilmaz%5Fklemsan%5Fcom%5Ftr%2FDocuments%2FDeep%20Neural%20Learning%20Dataset%2Ffinal&share=cQq8p%2D8yxLVTTLjKvM%5FHe1MGEgUDpL2JBiyJX8fkqos%5Fb1UdsA
