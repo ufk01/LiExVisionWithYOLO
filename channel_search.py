@@ -1,4 +1,5 @@
 import csv
+import logging
 import time
 from pathlib import Path
 import torch
@@ -9,6 +10,38 @@ from torch.utils.data import DataLoader
 from dataset import Dataset
 from enums.config import GlobalValues
 from model import HybridLiExMiniXceptionNet
+
+
+def _build_logger(log_path: Path) -> logging.Logger:
+    logger = logging.getLogger("channel_search")
+    logger.setLevel(logging.INFO)
+    logger.propagate = False
+
+    if not logger.handlers:
+        formatter = logging.Formatter(
+            "%(asctime)s | %(levelname)s | %(message)s",
+            datefmt="%H:%M:%S",
+        )
+        stream_handler = logging.StreamHandler()
+        stream_handler.setFormatter(formatter)
+
+        log_path.parent.mkdir(parents=True, exist_ok=True)
+        file_handler = logging.FileHandler(log_path, encoding="utf-8")
+        file_handler.setFormatter(formatter)
+
+        logger.addHandler(stream_handler)
+        logger.addHandler(file_handler)
+
+    return logger
+
+
+def _format_device_info(device: torch.device) -> str:
+    if device.type == "cuda":
+        idx = device.index if device.index is not None else torch.cuda.current_device()
+        props = torch.cuda.get_device_properties(idx)
+        vram_gb = props.total_memory / (1024 ** 3)
+        return f"CUDA:{idx} ({props.name}, {vram_gb:.2f} GB VRAM)"
+    return f"CPU (torch_threads={torch.get_num_threads()})"
 
 
 def count_params(model: nn.Module) -> tuple[int, int]:
@@ -57,9 +90,15 @@ class ChannelSearcher:
     def __init__(
         self,
         candidates: list[list[int]] | None = None,
+        dataset_name: str = GlobalValues.FER_2013.value,
         epochs: int | None = None,
         out_csv: str = "channel_experiments.csv",
+        log_file: str | None = "channel_search.log",
         save_best_overall: bool = False,
+        use_eca: bool = True,
+        use_spatial: bool = True,
+        use_dual_pool: bool = True,
+        drop_path: float = 0.0,
     ):
         self.candidates = candidates or [
             [16, 32, 64, 128],
@@ -67,25 +106,43 @@ class ChannelSearcher:
             [24, 48, 96, 128],
             [32, 64, 128, 256],
         ]
+        self.dataset_name = dataset_name
         self.epochs = epochs if epochs is not None else GlobalValues.EPOCHS.value
         self.out_csv = Path(out_csv)
+        self.log_path = Path(log_file) if log_file else self.out_csv.with_suffix(".log")
         self.save_best_overall = save_best_overall
+        self.use_eca = use_eca
+        self.use_spatial = use_spatial
+        self.use_dual_pool = use_dual_pool
+        self.drop_path = drop_path
 
     def run(self) -> None:
+        logger = _build_logger(self.log_path)
         device = torch.device(GlobalValues.DEVICE.value)
         num_classes = len(GlobalValues.emotion_to_idx())
         img_size = GlobalValues.IMAGE_SIZE.value
-        in_channels = 1  # detector.py ve model.py ile tutarlı tek kanal giriş
+        in_channels = 1
 
-        train_dataset = Dataset(split=GlobalValues.TRAIN.value)
-        val_dataset = Dataset(split=GlobalValues.VALID.value)
+        logger.info(
+            "ChannelSearch basladi | dataset=%s | device=%s | candidates=%d | epochs=%d | classes=%d | batch_size=%d",
+            self.dataset_name,
+            _format_device_info(device),
+            len(self.candidates),
+            self.epochs,
+            num_classes,
+            GlobalValues.BATCH_SIZE.value,
+        )
+
+        train_dataset = Dataset(split=GlobalValues.TRAIN.value, dataset_name=self.dataset_name)
+        val_dataset = Dataset(split=GlobalValues.VALID.value, dataset_name=self.dataset_name)
 
         if len(train_dataset) == 0 or len(val_dataset) == 0:
             raise ValueError(
                 f"Veri kümesi boş -> train: {len(train_dataset)}, val: {len(val_dataset)}"
             )
 
-        # Windows'ta num_workers=0 tarama sırasında çok daha kararlı çalışır
+        logger.info("Veri setleri hazir | train=%d | val=%d", len(train_dataset), len(val_dataset))
+
         train_loader = DataLoader(
             train_dataset,
             batch_size=GlobalValues.BATCH_SIZE.value,
@@ -103,8 +160,13 @@ class ChannelSearcher:
 
         criterion = nn.CrossEntropyLoss(label_smoothing=0.05)
         fieldnames = [
+            "dataset_name",
             "channels",
             "num_stages",
+            "use_eca",
+            "use_spatial",
+            "use_dual_pool",
+            "drop_path",
             "total_params",
             "trainable_params",
             "size_mb",
@@ -116,25 +178,50 @@ class ChannelSearcher:
         ]
 
         write_header = not self.out_csv.exists()
-        overall_best_acc = 0.0
+        overall_best_acc = -1.0
+        search_start = time.perf_counter()
 
         with self.out_csv.open("a", newline="", encoding="utf-8") as csv_file:
             writer = csv.DictWriter(csv_file, fieldnames=fieldnames)
             if write_header:
                 writer.writeheader()
 
-            for ch in self.candidates:
-                print(f"\n--- Denenen Kanal Yapısı: {ch} ---", flush=True)
+            total_candidates = len(self.candidates)
+            for cand_idx, ch in enumerate(self.candidates, start=1):
+                cand_start = time.perf_counter()
+                logger.info(
+                    "Aday [%d/%d] basliyor | channels=%s | dataset=%s | device=%s",
+                    cand_idx,
+                    total_candidates,
+                    ch,
+                    self.dataset_name,
+                    device.type.upper(),
+                )
+
                 model = HybridLiExMiniXceptionNet(
                     in_channels=in_channels,
                     num_classes=num_classes,
                     channels=ch,
+                    use_eca=self.use_eca,
+                    use_spatial=self.use_spatial,
+                    use_dual_pool=self.use_dual_pool,
+                    drop_path=self.drop_path,
                 ).to(device)
 
                 total_p, trainable_p = count_params(model)
                 size_mb = model_size_mb(model)
                 latency_ms, fps = measure_inference(
                     model, in_channels=in_channels, img_size=img_size, device=device
+                )
+                logger.info(
+                    "Aday [%d/%d] ozet | params=%d (trainable=%d) | size=%.2f MB | latency=%.2f ms (%.1f FPS)",
+                    cand_idx,
+                    total_candidates,
+                    total_p,
+                    trainable_p,
+                    size_mb,
+                    latency_ms,
+                    fps,
                 )
 
                 optimizer = optim.AdamW(
@@ -152,8 +239,12 @@ class ChannelSearcher:
                 best_val_acc = 0.0
                 best_val_loss = float("inf")
                 best_weights = None
+                epoch_durations: list[float] = []
 
                 for epoch in range(self.epochs):
+                    epoch_start = time.perf_counter()
+                    current_lr = optimizer.param_groups[0]["lr"]
+
                     model.train()
                     running_loss = 0.0
                     correct_train = 0
@@ -161,7 +252,7 @@ class ChannelSearcher:
 
                     for images, labels in train_loader:
                         images, labels = images.to(device), labels.to(device)
-                        optimizer.zero_grad()
+                        optimizer.zero_grad(set_to_none=True)
                         outputs = model(images)
                         loss = criterion(outputs, labels)
                         loss.backward()
@@ -195,24 +286,47 @@ class ChannelSearcher:
                     val_acc = correct_val / total_val
                     scheduler.step(val_loss)
 
-                    if val_loss < best_val_loss:
-                        best_val_loss = val_loss
+                    epoch_sec = time.perf_counter() - epoch_start
+                    epoch_durations.append(epoch_sec)
+                    avg_epoch_sec = sum(epoch_durations) / len(epoch_durations)
+                    remaining_epochs_in_cand = self.epochs - (epoch + 1)
+                    eta_cand_sec = remaining_epochs_in_cand * avg_epoch_sec
+
+                    improved = ""
+                    best_val_loss = min(best_val_loss, val_loss)
                     if val_acc > best_val_acc:
                         best_val_acc = val_acc
-                        best_weights = {
-                            k: v.cpu().clone() for k, v in model.state_dict().items()
-                        }
+                        best_weights = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
+                        improved = " [BEST]"
 
-                    print(
-                        f"[{ch}] Epoch [{epoch+1}/{self.epochs}] "
-                        f"Train Loss: {train_loss:.4f} | Train Acc: {train_acc*100:.2f}% | "
-                        f"Val Loss: {val_loss:.4f} | Val Acc: {val_acc*100:.2f}%",
-                        flush=True,
+                    logger.info(
+                        "[%s | %s] Aday [%d/%d] Epoch [%d/%d] lr=%.2e | "
+                        "Train Loss: %.4f Acc: %.2f%% | Val Loss: %.4f Acc: %.2f%%%s | "
+                        "%.1fs (ETA aday: %.0fs)",
+                        device.type.upper(),
+                        ch,
+                        cand_idx,
+                        total_candidates,
+                        epoch + 1,
+                        self.epochs,
+                        current_lr,
+                        train_loss,
+                        train_acc * 100,
+                        val_loss,
+                        val_acc * 100,
+                        improved,
+                        epoch_sec,
+                        eta_cand_sec,
                     )
 
                 row = {
+                    "dataset_name": self.dataset_name,
                     "channels": str(ch),
                     "num_stages": len(ch) - 1,
+                    "use_eca": self.use_eca,
+                    "use_spatial": self.use_spatial,
+                    "use_dual_pool": self.use_dual_pool,
+                    "drop_path": self.drop_path,
                     "total_params": total_p,
                     "trainable_params": trainable_p,
                     "size_mb": round(size_mb, 4),
@@ -224,16 +338,27 @@ class ChannelSearcher:
                 }
                 writer.writerow(row)
                 csv_file.flush()
-                print(f"Kaydedildi -> {row}", flush=True)
+                cand_elapsed = time.perf_counter() - cand_start
+                logger.info(
+                    "Aday [%d/%d] tamamlandi (%.1fs) -> CSV kaydedildi: best_val_acc=%.2f%% best_val_loss=%.6f",
+                    cand_idx,
+                    total_candidates,
+                    cand_elapsed,
+                    row["best_val_acc"],
+                    row["best_val_loss"],
+                )
 
-                if (
-                    self.save_best_overall
-                    and best_weights is not None
-                    and best_val_acc > overall_best_acc
-                ):
+                if self.save_best_overall and best_weights is not None and best_val_acc > overall_best_acc:
                     overall_best_acc = best_val_acc
-                    torch.save(best_weights, GlobalValues.SAVE_PATH.value)
-                    print(
-                        f"--> Yeni genel en iyi model kaydedildi ({ch}, Val Acc: {overall_best_acc*100:.2f}%)",
-                        flush=True,
+                    save_path = Path(GlobalValues.SAVE_PATH.value)
+                    save_path.parent.mkdir(parents=True, exist_ok=True)
+                    torch.save(best_weights, save_path)
+                    logger.info(
+                        "Yeni genel en iyi model kaydedildi -> %s (ch=%s, Val Acc: %.2f%%)",
+                        save_path,
+                        ch,
+                        overall_best_acc * 100,
                     )
+
+        total_elapsed = time.perf_counter() - search_start
+        logger.info("ChannelSearch bitti | toplam sure=%.1fs | csv=%s | log=%s", total_elapsed, self.out_csv, self.log_path)

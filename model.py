@@ -40,7 +40,7 @@ class SeparableConv2d(nn.Module):
         )
         self.pointwise = nn.Conv2d(in_ch, out_ch, kernel_size=1, bias=False)
         self.bn = nn.BatchNorm2d(out_ch)
-        self.act = nn.SiLU(inplace=True) if act else nn.Identity()
+        self.act = nn.SiLU(inplace=False) if act else nn.Identity()
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         return self.act(self.bn(self.pointwise(self.depthwise(x))))
@@ -86,9 +86,7 @@ class HybridBlock(nn.Module):
 
         shortcut_layers: list[nn.Module] = []
         if pool_stride > 1:
-            shortcut_layers.append(
-                nn.AvgPool2d(kernel_size=3, stride=pool_stride, padding=1)
-            )
+            shortcut_layers.append(nn.AvgPool2d(kernel_size=3, stride=pool_stride, padding=1))
         if in_ch != out_ch:
             shortcut_layers.extend([
                 nn.Conv2d(in_ch, out_ch, kernel_size=1, bias=False),
@@ -96,7 +94,7 @@ class HybridBlock(nn.Module):
             ])
         self.shortcut = nn.Sequential(*shortcut_layers) if shortcut_layers else nn.Identity()
         self.drop_path = DropPath(drop_path) if drop_path > 0.0 else nn.Identity()
-        self.out_act = nn.SiLU(inplace=True)
+        self.out_act = nn.SiLU(inplace=False)
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         res = self.shortcut(x)
@@ -126,16 +124,21 @@ class HybridLiExMiniXceptionNet(nn.Module):
             channels = [24, 48, 96, 128]
         if pool_strides is None:
             pool_strides = [2, 2, 1]
-        assert len(pool_strides) == len(channels) - 1, "pool_strides uzunlugu channels-1 olmali"
+        if len(pool_strides) != len(channels) - 1:
+            raise ValueError("pool_strides uzunlugu len(channels) - 1 olmali.")
 
         num_blocks = len(channels) - 1
-        drop_rates = [drop_path * (i / max(1, num_blocks - 1)) for i in range(num_blocks)] if num_blocks > 1 else [drop_path]
+        drop_rates = (
+            [drop_path * (i / max(1, num_blocks - 1)) for i in range(num_blocks)]
+            if num_blocks > 1
+            else [drop_path]
+        )
 
         self.use_dual_pool = use_dual_pool
         self.stem = nn.Sequential(
             nn.Conv2d(in_channels, channels[0], 3, stride=1, padding=1, bias=False),
             nn.BatchNorm2d(channels[0]),
-            nn.SiLU(inplace=True),
+            nn.SiLU(inplace=False),
         )
         self.stages = nn.Sequential(
             *[

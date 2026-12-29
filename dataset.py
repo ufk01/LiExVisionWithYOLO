@@ -1,14 +1,22 @@
 from collections import Counter
 import os
-import torch
 import pickle
 import shutil
+import numpy as np
+import pandas as pd
+from PIL import Image
+import torch
 from torch.utils.data import Dataset as TorchDataset
 from torchvision import transforms
-from PIL import Image
-import pandas as pd
-import numpy as np
+
 from enums.config import GlobalValues
+
+
+def _get_enum_value(name: str, fallback: str | None = None) -> str | None:
+    member = getattr(GlobalValues, name, None)
+    if member is not None:
+        return member.value
+    return fallback
 
 
 class Dataset(TorchDataset):
@@ -19,9 +27,21 @@ class Dataset(TorchDataset):
         GlobalValues.ALL.value,
     )
 
-    def __init__(self, split=GlobalValues.TRAIN.value, dataset_name=GlobalValues.FER_2013.value):
+    FINAL_SOURCE_MAP = {
+        "fer2013": "fer",
+        "affectnet": "affectnet",
+        "ck": "ck",
+    }
+
+    def __init__(
+        self,
+        split=GlobalValues.TRAIN.value,
+        dataset_name=GlobalValues.FER_2013.value,
+        use_random_erasing: bool = True,
+    ):
         self.split = split
-        self.dataset_name = dataset_name.lower().strip()
+        self.dataset_name = str(dataset_name).lower().strip()
+        self.use_random_erasing = bool(use_random_erasing)
 
         if self.dataset_name not in self.SUPPORTED_DATASETS:
             raise ValueError(
@@ -30,15 +50,25 @@ class Dataset(TorchDataset):
             )
 
         if self.split == GlobalValues.TRAIN.value:
-            self.transform_pipeline = transforms.Compose([
+            train_transforms = [
                 transforms.Grayscale(num_output_channels=1),
                 transforms.Resize(GlobalValues.IMAGE_SIZE.value),
                 transforms.RandomHorizontalFlip(p=0.5),
                 transforms.RandomRotation(degrees=8),
-                transforms.ColorJitter(brightness=0.1, contrast=0.1),
+                transforms.ColorJitter(brightness=0.12, contrast=0.15),
                 transforms.ToTensor(),
                 transforms.Normalize(mean=[0.5], std=[0.5]),
-            ])
+            ]
+            if self.use_random_erasing:
+                train_transforms.append(
+                    transforms.RandomErasing(
+                        p=0.15,
+                        scale=(0.02, 0.08),
+                        ratio=(0.5, 2.0),
+                        value=0.0,
+                    )
+                )
+            self.transform_pipeline = transforms.Compose(train_transforms)
         elif self.split in (GlobalValues.VALID.value, GlobalValues.TEST.value):
             self.transform_pipeline = transforms.Compose([
                 transforms.Grayscale(num_output_channels=1),
@@ -51,6 +81,8 @@ class Dataset(TorchDataset):
                 f"Invalid Split Value: {self.split}. 'train', 'valid' and 'test' must be used."
             )
 
+        self.final_root_dir = _get_enum_value("FINAL_DATASET_DIR", "dataset/final_dataset")
+
         self.fer_root_dir = GlobalValues.FER2013_DIR.value
         self.fer_train_dir = GlobalValues.FER2013_TRAIN_DIR.value
         self.fer_valid_dir = GlobalValues.FER2013_VALID_DIR.value
@@ -62,15 +94,15 @@ class Dataset(TorchDataset):
         self.ck_valid_dir = GlobalValues.CK_VALID_DIR.value
         self.ck_test_dir = GlobalValues.CK_TEST_DIR.value
 
-        self.affect_root_dir = GlobalValues.AFFETCTNET_DIR.value
-        self.affect_train_dir = GlobalValues.AFFETCTNET_TRAIN_DIR.value
-        self.affect_valid_dir = GlobalValues.AFFETCTNET_VALIDATION_DIR.value
-        self.affect_test_dir = GlobalValues.AFFETCTNET_TEST_DIR.value
+        self.affect_root_dir = _get_enum_value("AFFECTNET_DIR")
+        self.affect_train_dir = _get_enum_value("AFFECTNET_TRAIN_DIR")
+        self.affect_valid_dir = _get_enum_value("AFFECTNET_VALIDATION_DIR")
+        self.affect_test_dir = _get_enum_value("AFFECTNET_TEST_DIR")
 
         self.samples = []
         self.cache_file = self._get_cache_file_path()
 
-        if os.path.exists(self.cache_file):
+        if self.cache_file and os.path.exists(self.cache_file):
             print(
                 f"Loading [{self.dataset_name}] {self.split} samples from cache ({self.cache_file})...",
                 flush=True,
@@ -87,20 +119,26 @@ class Dataset(TorchDataset):
                 flush=True,
             )
             self._load_selected_dataset()
-            self._save_cache()
+            if self.samples:
+                self._save_cache()
+            else:
+                print(
+                    f"Warning: [{self.dataset_name}] {self.split} has 0 samples; skipping cache save.",
+                    flush=True,
+                )
 
     def _get_cache_file_path(self):
         """Her veri seti ve split için ayrı cache dosya yolu üretir."""
         if self.split == GlobalValues.TRAIN.value:
-            base_cache = GlobalValues.DATASET_TRAIN_CAHCE_FILE.value
+            base_cache = _get_enum_value("DATASET_TRAIN_CACHE_FILE", "cache/train.pkl")
         elif self.split == GlobalValues.VALID.value:
-            base_cache = GlobalValues.DATASET_VALID_CAHCE_FILE.value
+            base_cache = _get_enum_value("DATASET_VALID_CACHE_FILE", "cache/valid.pkl")
         else:
-            base_cache = GlobalValues.DATASET_TEST_CAHCE_FILE.value
+            base_cache = _get_enum_value("DATASET_TEST_CACHE_FILE", "cache/test.pkl")
 
         root, ext = os.path.splitext(base_cache)
         ext = ext if ext else ".pkl"
-        return f"{root}_{self.dataset_name}{ext}"
+        return f"{root}_{self.dataset_name}_final{ext}"
 
     def _save_cache(self):
         """Seçili veri setinin samples listesini diske kaydeder."""
@@ -115,63 +153,87 @@ class Dataset(TorchDataset):
         except Exception as e:
             print(f"Could not save cache samples. Error: {e}", flush=True)
 
+    @staticmethod
+    def _normalize_emotion_name(class_name: str) -> str:
+        cleaned = class_name.lower().strip()
+        if cleaned == "suprise":
+            return "surprise"
+        return cleaned
+
     def _folder_dataset(self, root_dir):
         """Klasör yapısındaki görselleri self.samples listesine ekler."""
         if not root_dir or not os.path.exists(root_dir) or not os.path.isdir(root_dir):
             return
 
         emotion_map = GlobalValues.emotion_to_idx()
+        exts = (
+            GlobalValues.PNG.value,
+            GlobalValues.JPG.value,
+            GlobalValues.JPEG.value,
+        )
         for class_name in os.listdir(root_dir):
-            clean_name = class_name.lower().strip()
+            clean_name = self._normalize_emotion_name(class_name)
+            if clean_name == "contempt":
+                continue
             if clean_name in emotion_map:
                 class_idx = emotion_map[clean_name]
                 class_path = os.path.join(root_dir, class_name)
                 if os.path.isdir(class_path):
                     for img_name in os.listdir(class_path):
                         img_path = os.path.join(class_path, img_name)
-                        if img_path.lower().endswith((
-                            GlobalValues.PNG.value,
-                            GlobalValues.JPG.value,
-                            GlobalValues.JPEG.value,
-                        )):
+                        if img_path.lower().endswith(exts):
                             self.samples.append((GlobalValues.PATH.value, img_path, class_idx))
+
+    def _resolve_final_split_dir(self, source_key: str) -> str | None:
+        final_sub = self.FINAL_SOURCE_MAP.get(source_key)
+        if not final_sub or not self.final_root_dir:
+            return None
+
+        split_candidates = (
+            ("valid", "validation") if self.split == GlobalValues.VALID.value else (self.split,)
+        )
+        for split_name in split_candidates:
+            candidate = os.path.join(self.final_root_dir, final_sub, split_name)
+            if os.path.isdir(candidate):
+                return candidate
+        return None
 
     def _get_split_dir(self, train_dir, valid_dir, test_dir):
         if self.split == GlobalValues.TRAIN.value:
             return train_dir
-        elif self.split == GlobalValues.VALID.value:
+        if self.split == GlobalValues.VALID.value:
             return valid_dir
-        elif self.split == GlobalValues.TEST.value:
+        if self.split == GlobalValues.TEST.value:
             return test_dir
         return None
 
     def _load_fer2013(self):
-        target_dir = self._get_split_dir(
+        target_dir = self._resolve_final_split_dir("fer2013") or self._get_split_dir(
             self.fer_train_dir, self.fer_valid_dir, self.fer_test_dir
         )
-        if self.fer_root_dir and target_dir:
+        if target_dir and os.path.isdir(target_dir):
             self._folder_dataset(target_dir)
-            print(f"-> FER2013 ({self.split}) loaded.")
+            print(f"-> FER2013 ({self.split}) loaded from {target_dir}.")
         else:
             print(f"-> FER2013 ({self.split}) path is missing or not configured.")
 
     def _load_affectnet(self):
-        target_dir = self._get_split_dir(
+        target_dir = self._resolve_final_split_dir("affectnet") or self._get_split_dir(
             self.affect_train_dir, self.affect_valid_dir, self.affect_test_dir
         )
-        if self.affect_root_dir and target_dir:
+        if target_dir and os.path.isdir(target_dir):
             self._folder_dataset(target_dir)
-            print(f"-> AffectNet ({self.split}) loaded.")
+            print(f"-> AffectNet ({self.split}) loaded from {target_dir}.")
         else:
             print(f"-> AffectNet ({self.split}) path is missing or not configured.")
 
     def _load_ck(self):
-        target_dir = self._get_split_dir(
+        target_dir = self._resolve_final_split_dir("ck") or self._get_split_dir(
             self.ck_train_dir, self.ck_valid_dir, self.ck_test_dir
         )
-        if self.ck_root_dir and target_dir:
+        if target_dir and os.path.isdir(target_dir):
             self._folder_dataset(target_dir)
-            print(f"-> CK+ ({self.split}) loaded.")
+            print(f"-> CK+ ({self.split}) loaded from {target_dir}.")
         else:
             print(f"-> CK+ ({self.split}) path is missing or not configured.")
 
@@ -198,13 +260,20 @@ class Dataset(TorchDataset):
         except Exception as e:
             print(f"Load Dataset Critical Error: {e}", flush=True)
 
-    # --- Yardımcı İstatistik ve Örnekleme Metotları ---
     def _infer_sample_source(self, data_type, content):
         """Cache şemasını değiştirmeden örnek kaynağını (fer2013/affectnet/ck) çıkarır."""
         if data_type != GlobalValues.PATH.value or not isinstance(content, str):
             return self.dataset_name if self.dataset_name != GlobalValues.ALL.value else "tensor"
 
         norm_path = os.path.normpath(content).lower()
+        final_prefix = os.path.normpath(self.final_root_dir).lower() if self.final_root_dir else ""
+        if final_prefix and norm_path.startswith(final_prefix + os.sep):
+            rel = norm_path[len(final_prefix) + 1 :].split(os.sep, 1)[0]
+            if rel == "fer":
+                return "fer2013"
+            if rel in ("affectnet", "ck"):
+                return rel
+
         candidates = {
             "fer2013": [self.fer_root_dir, self.fer_train_dir, self.fer_valid_dir, self.fer_test_dir],
             "affectnet": [self.affect_root_dir, self.affect_train_dir, self.affect_valid_dir, self.affect_test_dir],
@@ -219,11 +288,9 @@ class Dataset(TorchDataset):
         return "unknown"
 
     def get_labels(self):
-        """Tüm örneklerin etiket listesini döner."""
         return [int(label) for _, _, label in self.samples]
 
     def get_class_counts(self, include_names=True):
-        """Sınıf bazlı örnek sayılarını döner."""
         counts = Counter(self.get_labels())
         idx_to_emotion = GlobalValues.idx_to_emotion()
         ordered_indices = sorted(set(idx_to_emotion.keys()) | set(counts.keys()))
@@ -235,7 +302,6 @@ class Dataset(TorchDataset):
         return result
 
     def get_source_counts(self):
-        """Kaynak (fer2013, affectnet, ck) bazlı örnek sayılarını döner."""
         source_counts = Counter(
             self._infer_sample_source(data_type, content)
             for data_type, content, _ in self.samples
@@ -243,7 +309,6 @@ class Dataset(TorchDataset):
         return dict(source_counts)
 
     def get_distribution_summary(self, print_report=True):
-        """Toplam, kaynak ve sınıf dağılımlarını tek sözlükte döner."""
         total = len(self.samples)
         class_counts = self.get_class_counts(include_names=True)
         source_counts = self.get_source_counts()
@@ -275,6 +340,10 @@ class Dataset(TorchDataset):
             )
         return summary
 
+    def _weights_from_counter(self, keys, counter):
+        weight_map = {k: 1.0 / cnt for k, cnt in counter.items() if cnt > 0}
+        return np.array([weight_map[k] for k in keys], dtype=np.float64)
+
     def get_sample_weights(self, mode="inverse_class", clamp_ratio=None):
         """WeightedRandomSampler için örnek ağırlık tensörü üretir."""
         if not self.samples:
@@ -284,15 +353,22 @@ class Dataset(TorchDataset):
         class_counts = Counter(labels)
 
         if mode == "inverse_class":
-            class_weights = {cls: 1.0 / cnt for cls, cnt in class_counts.items() if cnt > 0}
-            weights = np.array([class_weights[lbl] for lbl in labels], dtype=np.float64)
+            weights = self._weights_from_counter(labels, class_counts)
         elif mode == "source_balanced":
             sources = [self._infer_sample_source(dt, cnt) for dt, cnt, _ in self.samples]
             source_counts = Counter(sources)
-            source_weights = {src: 1.0 / cnt for src, cnt in source_counts.items() if cnt > 0}
-            weights = np.array([source_weights[src] for src in sources], dtype=np.float64)
+            weights = self._weights_from_counter(sources, source_counts)
+        elif mode == "hybrid_balanced":
+            sources = [self._infer_sample_source(dt, cnt) for dt, cnt, _ in self.samples]
+            source_counts = Counter(sources)
+            w_cls = self._weights_from_counter(labels, class_counts)
+            w_src = self._weights_from_counter(sources, source_counts)
+            weights = np.sqrt(w_cls * w_src)
         else:
-            raise ValueError(f"Unsupported weight mode: '{mode}'. Use 'inverse_class' or 'source_balanced'.")
+            raise ValueError(
+                f"Unsupported weight mode: '{mode}'. "
+                "Use 'inverse_class', 'source_balanced', or 'hybrid_balanced'."
+            )
 
         if clamp_ratio is not None and clamp_ratio > 0:
             median_w = np.median(weights)
@@ -402,7 +478,8 @@ class Dataset(TorchDataset):
         data_type, content, label = self.samples[idx]
 
         if data_type == GlobalValues.PATH.value:
-            image = Image.open(content).convert(GlobalValues.RGB.value)
+            with Image.open(content) as img:
+                image = img.convert(GlobalValues.L.value)
         else:
             image = content
 

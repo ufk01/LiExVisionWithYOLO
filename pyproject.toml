@@ -1,28 +1,29 @@
 [tool.poe.tasks]
-train = "python main.py --mode train"
-valid = "python main.py --mode valid"
-test = "python main.py --mode test"
-live = "python main.py --mode live"
-clean = "python -c \"import glob, os; [os.remove(f) for f in glob.glob('*.pkl')]; print('-> Cached pickle files have been cleared.')\""
+train = "python -u main.py --mode train --label-set both --ablation-modules core"
+train-7cls = "python -u main.py --mode train --label-set 7cls --ablation-modules core"
+train-4cls = "python -u main.py --mode train --label-set 4cls --ablation-modules core"
+train-fast = "python -u main.py --mode train --label-set both"
+train-search = "python -u main.py --mode train --label-set both --ablation-modules core --search-before-train --search-epochs 3"
+valid = "python -u main.py --mode valid --label-set both"
+test  = "python -u main.py --mode test --label-set both --ablation-modules core"
+test-7cls = "python -u main.py --mode test --label-set 7cls --ablation-modules core"
+test-4cls = "python -u main.py --mode test --label-set 4cls --ablation-modules core"
+test-fast = "python -u main.py --mode test --label-set both"
+live = "python -u main.py --mode live"
 search = "python -u main.py --mode search"
+clean = "python -c \"import glob, os; [os.remove(f) for f in glob.glob('*.pkl')]; print('-> Cached pickle files have been cleared.')\""
 
-# Nuitka derleme
-nuitka = """
-python -m nuitka
-  --standalone
-  --msvc=latest
-  --jobs=4
-  --windows-console-mode=disable
-  --include-data-file=yolov8n.pt=yolov8n.pt
-  --include-data-file=checkpoints/best_model_all.pth=checkpoints/best_model_all.pth
-  --output-dir=dist
-  --output-filename=live_emotion_detector_app.exe
-  main.py
-"""
-
-# EV Code Signing görevleri
 sign-dry = "python -u main.py --mode code_sign_ev --dry-run"
 sign = "python -u main.py --mode code_sign_ev --verify --continue-on-error"
 
-# Derleme + EV imzalama zinciri
+nuitka = { cmd = "python -m nuitka --standalone --msvc=latest --jobs=4 --windows-console-mode=disable --include-data-file=yolov8n.pt=yolov8n.pt --include-data-file=checkpoints/best_model_all_7cls.pth=checkpoints/best_model_all_7cls.pth --output-dir=dist --output-filename=live_emotion_detector_app.exe main.py" }
 release = { sequence = ["nuitka", "sign"] }
+
+# İsteğe bağlı: sadece tek veri setinde (fer2013) modül ablasyonu
+ablation-train = "python -u main.py --mode train --label-set both --ablation-modules core --ablation-datasets fer2013"
+ablation-train-7cls = "python -u main.py --mode train --label-set 7cls --ablation-modules core --ablation-datasets fer2013"
+ablation-train-4cls = "python -u main.py --mode train --label-set 4cls --ablation-modules core --ablation-datasets fer2013"
+ablation-test  = "python -u main.py --mode test --label-set both --ablation-modules core --ablation-datasets fer2013"
+ablation-test-7cls = "python -u main.py --mode test --label-set 7cls --ablation-modules core --ablation-datasets fer2013"
+ablation-test-4cls = "python -u main.py --mode test --label-set 4cls --ablation-modules core --ablation-datasets fer2013"
+ablation = { sequence = ["ablation-train", "ablation-test"] }

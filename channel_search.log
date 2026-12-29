@@ -1,0 +1,27 @@
+21:04:05 | INFO | ChannelSearch basladi | dataset=fer2013 | device=CUDA:0 (NVIDIA GeForce RTX 4050 Laptop GPU, 6.00 GB VRAM) | candidates=4 | epochs=3 | classes=7 | batch_size=64
+21:04:05 | INFO | Veri setleri hazir | train=24406 | val=4303
+21:04:05 | INFO | Aday [1/4] basliyor | channels=[16, 32, 64, 128] | dataset=fer2013 | device=CUDA
+21:04:06 | INFO | Aday [1/4] ozet | params=50168 (trainable=50168) | size=0.20 MB | latency=1.99 ms (503.6 FPS)
+21:06:31 | INFO | [CUDA | [16, 32, 64, 128]] Aday [1/4] Epoch [1/3] lr=1.50e-03 | Train Loss: 1.7870 Acc: 27.55% | Val Loss: 1.6529 Acc: 36.37% [BEST] | 144.9s (ETA aday: 290s)
+21:07:07 | INFO | [CUDA | [16, 32, 64, 128]] Aday [1/4] Epoch [2/3] lr=1.50e-03 | Train Loss: 1.5456 Acc: 41.54% | Val Loss: 1.4099 Acc: 48.11% [BEST] | 36.0s (ETA aday: 90s)
+21:07:45 | INFO | [CUDA | [16, 32, 64, 128]] Aday [1/4] Epoch [3/3] lr=1.50e-03 | Train Loss: 1.4265 Acc: 47.62% | Val Loss: 1.3454 Acc: 51.82% [BEST] | 37.9s (ETA aday: 0s)
+21:07:45 | INFO | Aday [1/4] tamamlandi (220.0s) -> CSV kaydedildi: best_val_acc=51.82% best_val_loss=1.345427
+21:07:45 | INFO | Aday [2/4] basliyor | channels=[24, 48, 72, 96] | dataset=fer2013 | device=CUDA
+21:07:45 | INFO | Aday [2/4] ozet | params=46582 (trainable=46582) | size=0.18 MB | latency=2.10 ms (475.5 FPS)
+21:08:25 | INFO | [CUDA | [24, 48, 72, 96]] Aday [2/4] Epoch [1/3] lr=1.50e-03 | Train Loss: 1.7830 Acc: 28.13% | Val Loss: 1.5826 Acc: 39.16% [BEST] | 39.5s (ETA aday: 79s)
+21:09:05 | INFO | [CUDA | [24, 48, 72, 96]] Aday [2/4] Epoch [2/3] lr=1.50e-03 | Train Loss: 1.5311 Acc: 41.81% | Val Loss: 1.3854 Acc: 49.73% [BEST] | 40.8s (ETA aday: 40s)
+21:09:47 | INFO | [CUDA | [24, 48, 72, 96]] Aday [2/4] Epoch [3/3] lr=1.50e-03 | Train Loss: 1.4180 Acc: 47.62% | Val Loss: 1.3336 Acc: 51.92% [BEST] | 41.0s (ETA aday: 0s)
+21:09:47 | INFO | Aday [2/4] tamamlandi (121.6s) -> CSV kaydedildi: best_val_acc=51.92% best_val_loss=1.333581
+21:09:47 | INFO | Aday [3/4] basliyor | channels=[24, 48, 96, 128] | dataset=fer2013 | device=CUDA
+21:09:47 | INFO | Aday [3/4] ozet | params=72472 (trainable=72472) | size=0.28 MB | latency=2.56 ms (391.1 FPS)
+21:10:27 | INFO | [CUDA | [24, 48, 96, 128]] Aday [3/4] Epoch [1/3] lr=1.50e-03 | Train Loss: 1.8041 Acc: 26.44% | Val Loss: 1.5821 Acc: 40.32% [BEST] | 40.0s (ETA aday: 80s)
+21:11:07 | INFO | [CUDA | [24, 48, 96, 128]] Aday [3/4] Epoch [2/3] lr=1.50e-03 | Train Loss: 1.5352 Acc: 41.85% | Val Loss: 1.4241 Acc: 48.34% [BEST] | 40.6s (ETA aday: 40s)
+21:11:49 | INFO | [CUDA | [24, 48, 96, 128]] Aday [3/4] Epoch [3/3] lr=1.50e-03 | Train Loss: 1.4290 Acc: 47.35% | Val Loss: 1.3443 Acc: 52.68% [BEST] | 41.0s (ETA aday: 0s)
+21:11:49 | INFO | Aday [3/4] tamamlandi (122.0s) -> CSV kaydedildi: best_val_acc=52.68% best_val_loss=1.344288
+21:11:49 | INFO | Aday [4/4] basliyor | channels=[32, 64, 128, 256] | dataset=fer2013 | device=CUDA
+21:11:49 | INFO | Aday [4/4] ozet | params=186042 (trainable=186042) | size=0.72 MB | latency=2.19 ms (456.7 FPS)
+21:12:32 | INFO | [CUDA | [32, 64, 128, 256]] Aday [4/4] Epoch [1/3] lr=1.50e-03 | Train Loss: 1.7420 Acc: 31.07% | Val Loss: 1.4547 Acc: 46.06% [BEST] | 42.7s (ETA aday: 85s)
+21:13:18 | INFO | [CUDA | [32, 64, 128, 256]] Aday [4/4] Epoch [2/3] lr=1.50e-03 | Train Loss: 1.4529 Acc: 46.62% | Val Loss: 1.3300 Acc: 52.57% [BEST] | 46.4s (ETA aday: 45s)
+21:14:03 | INFO | [CUDA | [32, 64, 128, 256]] Aday [4/4] Epoch [3/3] lr=1.50e-03 | Train Loss: 1.3575 Acc: 51.39% | Val Loss: 1.2436 Acc: 56.73% [BEST] | 45.1s (ETA aday: 0s)
+21:14:03 | INFO | Aday [4/4] tamamlandi (134.5s) -> CSV kaydedildi: best_val_acc=56.73% best_val_loss=1.243582
+21:14:03 | INFO | ChannelSearch bitti | toplam sure=598.1s | csv=channel_experiments.csv | log=channel_search.log

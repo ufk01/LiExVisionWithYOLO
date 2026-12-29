@@ -12,6 +12,12 @@ class GradCAM:
         self._fwd_handle = target_layer.register_forward_hook(self._save_activation)
         self._bwd_handle = target_layer.register_full_backward_hook(self._save_gradient)
 
+    def __enter__(self) -> "GradCAM":
+        return self
+
+    def __exit__(self, exc_type, exc_val, exc_tb) -> None:
+        self.remove()
+
     def _save_activation(self, module, input, output):
         self.activations = output.detach()
 
@@ -24,39 +30,43 @@ class GradCAM:
         x: (1, C, H, W) tek görüntü tensörü
         returns: (H, W) normalize edilmiş [0, 1] ısı haritası
         """
+        was_training = self.model.training
         self.model.eval()
         self.model.zero_grad(set_to_none=True)
         self.activations = None
         self.gradients = None
 
-        x_in = x.detach().requires_grad_(True)
-        logits = self.model(x_in)
-        if class_idx is None:
-            class_idx = int(logits.argmax(dim=1).item())
+        try:
+            x_in = x.detach().requires_grad_(True)
+            with torch.enable_grad():
+                logits = self.model(x_in)
+                if class_idx is None:
+                    class_idx = int(logits.argmax(dim=1).item())
+                score = logits[:, class_idx].sum()
+                score.backward()
 
-        score = logits[:, class_idx].sum()
-        score.backward()
+            if self.activations is None or self.gradients is None:
+                raise RuntimeError("Grad-CAM hook'lari aktivasyon veya gradyan yakalamadi.")
 
-        if self.activations is None or self.gradients is None:
-            raise RuntimeError("Grad-CAM hook'lari aktivasyon veya gradyan yakalamadi.")
+            weights = self.gradients.mean(dim=(2, 3), keepdim=True)
+            cam = F.relu((weights * self.activations).sum(dim=1, keepdim=True))
 
-        # (1, C, 1, 1) kanal agirliklari
-        weights = self.gradients.mean(dim=(2, 3), keepdim=True)
-        cam = (weights * self.activations).sum(dim=1, keepdim=True)
-        cam = F.relu(cam)
+            cam = F.interpolate(
+                cam,
+                size=x.shape[2:],
+                mode="bilinear",
+                align_corners=False,
+            ).squeeze(0).squeeze(0)
 
-        cam = F.interpolate(
-            cam,
-            size=x.shape[2:],
-            mode="bilinear",
-            align_corners=False,
-        ).squeeze(0).squeeze(0)
-
-        cam = cam - cam.min()
-        max_val = cam.max()
-        if max_val > 0:
-            cam = cam / max_val
-        return cam.cpu()
+            cam = torch.nan_to_num(cam, nan=0.0, posinf=0.0, neginf=0.0)
+            cam = cam - cam.min()
+            max_val = cam.max()
+            if max_val > 0:
+                cam = cam / max_val
+            return cam.cpu()
+        finally:
+            self.model.zero_grad(set_to_none=True)
+            self.model.train(was_training)
 
     @staticmethod
     def compute_focus_ratio(
@@ -91,5 +101,8 @@ class GradCAM:
         }
 
     def remove(self):
-        self._fwd_handle.remove()
-        self._bwd_handle.remove()
+        for handle in (self._fwd_handle, self._bwd_handle):
+            if handle is not None:
+                handle.remove()
+        self._fwd_handle = None
+        self._bwd_handle = None

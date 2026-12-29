@@ -1,6 +1,11 @@
+import csv
 import json
 import os
 import time
+
+import matplotlib
+
+matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
 import torch
@@ -11,87 +16,23 @@ from dataset import Dataset
 from enums.config import GlobalValues
 from grad_cam import GradCAM
 from model import HybridLiExMiniXceptionNet, predict_with_tta
+from train import (
+    LABEL_SETS,
+    compute_conf_metrics,
+    compute_multiclass_ap,
+    filter_dataset_for_label_set,
+)
 
 
-def compute_multiclass_ap(probs: np.ndarray, targets: np.ndarray, num_classes: int, idx_to_class: dict[int, str]):
-    per_class_ap = {}
-    aps = []
-    for c in range(num_classes):
-        name = idx_to_class.get(c, str(c))
-        y_true = (targets == c).astype(np.int32)
-        if y_true.sum() == 0:
-            per_class_ap[name] = float("nan")
-            continue
-        order = np.argsort(-probs[:, c])
-        y_true = y_true[order]
-        tp = np.cumsum(y_true)
-        fp = np.cumsum(1 - y_true)
-        prec = tp / np.maximum(tp + fp, 1)
-        rec = tp / y_true.sum()
-        mrec = np.concatenate(([0.0], rec, [1.0]))
-        mpre = np.concatenate(([0.0], prec, [0.0]))
-        for i in range(mpre.size - 1, 0, -1):
-            mpre[i - 1] = np.maximum(mpre[i - 1], mpre[i])
-        idx = np.where(mrec[1:] != mrec[:-1])[0]
-        ap = float(np.sum((mrec[idx + 1] - mrec[idx]) * mpre[idx + 1]))
-        per_class_ap[name] = round(ap * 100.0, 2)
-        aps.append(ap)
-    return (float(np.mean(aps)) if aps else 0.0), per_class_ap
-
-
-def compute_classification_metrics(conf: np.ndarray, num_classes: int, idx_to_class: dict[int, str]) -> dict:
-    per_class_f1 = {}
-    per_class_recall = {}
-    f1s, recalls = [], []
-
-    for c in range(num_classes):
-        name = idx_to_class.get(c, str(c))
-        tp = conf[c, c]
-        fp = conf[:, c].sum() - tp
-        fn = conf[c, :].sum() - tp
-        prec = tp / max(1, tp + fp)
-        rec = tp / max(1, tp + fn)
-        f1 = (2 * prec * rec / (prec + rec)) if (prec + rec) > 0 else 0.0
-        per_class_f1[name] = round(float(f1 * 100.0), 2)
-        per_class_recall[name] = round(float(rec * 100.0), 2)
-        if (tp + fn) > 0:
-            recalls.append(rec)
-            f1s.append(f1)
-
-    total = max(1, int(conf.sum()))
-    po = float(np.trace(conf)) / total
-    pe = float(np.sum(conf.sum(axis=0) * conf.sum(axis=1))) / float(total * total)
-    kappa = (po - pe) / (1.0 - pe) if (1.0 - pe) > 1e-12 else 0.0
-
-    class_to_idx = {v: k for k, v in idx_to_class.items()}
-    sad_idx = class_to_idx.get("sad")
-    neutral_idx = class_to_idx.get("neutral")
-    sad_neutral_conf = None
-    if sad_idx is not None and neutral_idx is not None and sad_idx < num_classes and neutral_idx < num_classes:
-        sad_neutral_conf = {
-            "sad_to_neutral": int(conf[sad_idx, neutral_idx]),
-            "neutral_to_sad": int(conf[neutral_idx, sad_idx]),
-        }
-
-    return {
-        "macro_f1_pct": round(float(np.mean(f1s) * 100.0), 2) if f1s else 0.0,
-        "balanced_acc_pct": round(float(np.mean(recalls) * 100.0), 2) if recalls else 0.0,
-        "cohens_kappa": round(float(kappa), 4),
-        "per_class_f1_pct": per_class_f1,
-        "per_class_recall_pct": per_class_recall,
-        "sad_neutral_confusion": sad_neutral_conf,
-    }
-
-
-def estimate_macs_and_flops(model: nn.Module, input_shape: tuple[int, int, int, int], device: torch.device) -> dict:
-    """Harici paket gerektirmeden Conv2d/Linear/Conv1d için yaklaşık MAC ve FLOPs (M) ölçer."""
+def estimate_macs_and_flops(
+    model: nn.Module, input_shape: tuple[int, int, int, int], device: torch.device
+) -> dict:
     macs = 0
     hooks = []
 
     def conv_hook(module, inp, out):
         nonlocal macs
-        x = inp[0]
-        batch = x.shape[0]
+        batch = inp[0].shape[0]
         out_h, out_w = out.shape[2], out.shape[3]
         k_h, k_w = module.kernel_size
         in_per_group = module.in_channels // module.groups
@@ -99,8 +40,7 @@ def estimate_macs_and_flops(model: nn.Module, input_shape: tuple[int, int, int, 
 
     def conv1d_hook(module, inp, out):
         nonlocal macs
-        x = inp[0]
-        batch = x.shape[0]
+        batch = inp[0].shape[0]
         out_l = out.shape[2]
         k_l = module.kernel_size[0]
         in_per_group = module.in_channels // module.groups
@@ -124,17 +64,15 @@ def estimate_macs_and_flops(model: nn.Module, input_shape: tuple[int, int, int, 
     model.eval()
     with torch.no_grad():
         model(dummy)
-    if was_training:
-        model.train()
+    model.train(was_training)
 
     for h in hooks:
         h.remove()
 
     macs_m = macs / 1e6
-    flops_m = (2.0 * macs) / 1e6
     return {
         "approx_macs_m": round(float(macs_m), 3),
-        "approx_flops_m": round(float(flops_m), 3),
+        "approx_flops_m": round(float(2.0 * macs_m), 3),
     }
 
 
@@ -145,12 +83,11 @@ def benchmark_latency(
     warmup: int = 15,
     runs: int = 100,
 ) -> dict:
-    """Batch=1 forward hızını (ms ve FPS) ölçer."""
     dummy = torch.randn(input_shape, device=device)
     was_training = model.training
     model.eval()
 
-    with torch.no_grad():
+    with torch.inference_mode():
         for _ in range(warmup):
             _ = model(dummy)
         if device.type == "cuda":
@@ -163,9 +100,7 @@ def benchmark_latency(
             torch.cuda.synchronize()
         elapsed_s = time.perf_counter() - t0
 
-    if was_training:
-        model.train()
-
+    model.train(was_training)
     latency_ms = (elapsed_s / max(1, runs)) * 1000.0
     fps = runs / max(elapsed_s, 1e-9)
     return {
@@ -185,23 +120,72 @@ class Test:
         save_gradcam: bool = True,
         gradcam_samples: int = 8,
         benchmark_runs: int = 100,
+        use_eca: bool | None = None,
+        use_spatial: bool | None = None,
+        use_dual_pool: bool | None = None,
+        drop_path: float | None = None,
+        label_set: str | None = None,
+        run_tag: str | None = None,
     ):
         self.model_path = model_path
-        self.dataset_name = dataset_name.lower().strip()
-        self.out_dir = out_dir
-        self.use_tta = use_tta
-        self.channels = channels or [24, 48, 96, 128]
+        self.dataset_name = str(dataset_name).lower().strip()
+        self.base_out_dir = out_dir
+        self.use_tta = bool(use_tta)
         self.save_gradcam = bool(save_gradcam)
         self.gradcam_samples = int(gradcam_samples)
         self.benchmark_runs = int(benchmark_runs)
+
+        sidecar_meta = self._load_sidecar_metrics()
+        sidecar_ablation = sidecar_meta.get("ablation") if isinstance(sidecar_meta.get("ablation"), dict) else {}
+
+        self.channels = (
+            list(channels)
+            if channels is not None
+            else (list(sidecar_meta["channels"]) if isinstance(sidecar_meta.get("channels"), list) else [24, 48, 96, 128])
+        )
+        self.use_eca = bool(sidecar_ablation.get("use_eca", True)) if use_eca is None else bool(use_eca)
+        self.use_spatial = (
+            bool(sidecar_ablation.get("use_spatial", True)) if use_spatial is None else bool(use_spatial)
+        )
+        self.use_dual_pool = (
+            bool(sidecar_ablation.get("use_dual_pool", True)) if use_dual_pool is None else bool(use_dual_pool)
+        )
+        self.drop_path = (
+            float(sidecar_ablation.get("drop_path", 0.0)) if drop_path is None else float(drop_path)
+        )
+
+        resolved_tag = run_tag if run_tag is not None else sidecar_meta.get("run_tag")
+        self.run_tag = str(resolved_tag).strip() if resolved_tag else None
+
+        resolved_label_set = label_set or sidecar_meta.get("label_set") or "7cls"
+        self.label_set = str(resolved_label_set).lower().strip()
+        if self.label_set not in LABEL_SETS:
+            raise ValueError(f"Unsupported label_set: '{self.label_set}'.")
+
+        tag_folder = self.run_tag if self.run_tag else "default"
+        self.out_dir = os.path.join(self.base_out_dir, self.dataset_name, self.label_set, tag_folder)
         self._run()
 
-    def _export_gradcam_and_metrics(self, model: nn.Module, test_ds, device, idx_to_class: dict[int, str]) -> dict:
-        cam_dir = os.path.join(self.out_dir, f"gradcam_{self.dataset_name}")
+    def _load_sidecar_metrics(self) -> dict:
+        meta_path = os.path.splitext(self.model_path)[0] + "_metrics.json"
+        if os.path.isfile(meta_path):
+            try:
+                with open(meta_path, "r", encoding="utf-8") as f:
+                    return json.load(f)
+            except Exception:
+                return {}
+        return {}
+
+    def _export_gradcam_and_metrics(
+        self, model: nn.Module, test_ds, device, idx_to_class: dict[int, str]
+    ) -> dict:
+        tag_part = f"_{self.run_tag}" if self.run_tag else ""
+        cam_dir = os.path.join(self.out_dir, f"gradcam_{self.dataset_name}_{self.label_set}{tag_part}")
         os.makedirs(cam_dir, exist_ok=True)
 
-        target_layer = model.stages[-1].eca
-        cam_extractor = GradCAM(model, target_layer)
+        target_layer = getattr(model.stages[-1], "eca", None)
+        if isinstance(target_layer, nn.Identity) or target_layer is None:
+            target_layer = model.stages[-1].conv2.bn
 
         model.eval()
         energies = []
@@ -213,57 +197,59 @@ class Test:
         saved_misclassified = 0
         misclass_quota = max(2, self.gradcam_samples // 2)
 
-        for i in range(len(test_ds)):
-            image, label = test_ds[i][0], test_ds[i][1]
-            x = image.unsqueeze(0).to(device)
+        with GradCAM(model, target_layer) as cam_extractor:
+            for i in range(len(test_ds)):
+                image, label = test_ds[i][0], test_ds[i][1]
+                x = image.unsqueeze(0).to(device)
 
-            with torch.enable_grad():
                 heatmap = cam_extractor.generate(x)
-                logits = model(x)
-                pred_idx = int(logits.argmax(dim=1).item())
+                probs = predict_with_tta(model, x, use_flip_tta=self.use_tta)
+                pred_idx = int(probs.argmax(dim=1).item())
 
-            hm_np = heatmap.detach().cpu().numpy() if torch.is_tensor(heatmap) else np.asarray(heatmap)
-            high_focus_ratio = float((hm_np >= 0.5).mean())
-            mean_energy = float(hm_np.mean())
-            energies.append((high_focus_ratio, mean_energy))
+                hm_np = heatmap.detach().cpu().numpy() if torch.is_tensor(heatmap) else np.asarray(heatmap)
+                high_focus_ratio = float((hm_np >= 0.5).mean())
+                mean_energy = float(hm_np.mean())
+                energies.append((high_focus_ratio, mean_energy))
 
-            label_idx = int(label.item() if torch.is_tensor(label) else label)
-            is_misclass = pred_idx != label_idx
+                label_idx = int(label.item() if torch.is_tensor(label) else label)
+                is_misclass = pred_idx != label_idx
 
-            need_class = saved_per_class.get(label_idx, 0) < per_class_quota
-            need_misclass = is_misclass and (saved_misclassified < misclass_quota)
+                need_class = saved_per_class.get(label_idx, 0) < per_class_quota
+                need_misclass = is_misclass and (saved_misclassified < misclass_quota)
 
-            if self.save_gradcam and (need_class or need_misclass):
-                true_name = idx_to_class.get(label_idx, str(label_idx))
-                pred_name = idx_to_class.get(pred_idx, str(pred_idx))
+                if self.save_gradcam and (need_class or need_misclass):
+                    true_name = idx_to_class.get(label_idx, str(label_idx))
+                    pred_name = idx_to_class.get(pred_idx, str(pred_idx))
 
-                img_np = image.squeeze().detach().cpu().numpy()
-                fig, axes = plt.subplots(1, 2, figsize=(7, 3.4))
-                axes[0].imshow(img_np, cmap="gray")
-                axes[0].set_title(f"Gerçek: {true_name}")
-                axes[0].axis("off")
+                    img_np = image.squeeze().detach().cpu().numpy()
+                    fig, axes = plt.subplots(1, 2, figsize=(7, 3.4))
+                    axes[0].imshow(img_np, cmap="gray")
+                    axes[0].set_title(f"Gerçek: {true_name}")
+                    axes[0].axis("off")
 
-                axes[1].imshow(img_np, cmap="gray")
-                axes[1].imshow(hm_np, cmap="jet", alpha=0.45)
-                axes[1].set_title(f"Tahmin: {pred_name} (f={high_focus_ratio:.2f})")
-                axes[1].axis("off")
+                    axes[1].imshow(img_np, cmap="gray")
+                    axes[1].imshow(hm_np, cmap="jet", alpha=0.45)
+                    axes[1].set_title(f"Tahmin: {pred_name} (f={high_focus_ratio:.2f})")
+                    axes[1].axis("off")
 
-                tag = "err" if is_misclass else "ok"
-                plt.tight_layout()
-                plt.savefig(os.path.join(cam_dir, f"sample_{i}_{tag}_gt_{true_name}_pred_{pred_name}.png"), dpi=180)
-                plt.close(fig)
+                    tag = "err" if is_misclass else "ok"
+                    plt.tight_layout()
+                    plt.savefig(
+                        os.path.join(cam_dir, f"sample_{i}_{tag}_gt_{true_name}_pred_{pred_name}.png"),
+                        dpi=180,
+                    )
+                    plt.close(fig)
 
-                saved += 1
-                if need_class:
-                    saved_per_class[label_idx] = saved_per_class.get(label_idx, 0) + 1
-                if need_misclass:
-                    saved_misclassified += 1
+                    saved += 1
+                    if need_class:
+                        saved_per_class[label_idx] = saved_per_class.get(label_idx, 0) + 1
+                    if need_misclass:
+                        saved_misclassified += 1
 
-        cam_extractor.remove()
         return {
             "gradcam_saved_samples": saved,
-            "gradcam_mean_energy": float(np.mean([e[1] for e in energies])) if energies else 0.0,
-            "gradcam_high_focus_ratio": float(np.mean([e[0] for e in energies])) if energies else 0.0,
+            "gradcam_mean_energy": round(float(np.mean([e[1] for e in energies])), 6) if energies else 0.0,
+            "gradcam_high_focus_ratio": round(float(np.mean([e[0] for e in energies])), 6) if energies else 0.0,
         }
 
     def _load_state_dict_safe(self, model: nn.Module, device: torch.device):
@@ -278,26 +264,35 @@ class Test:
     def _run(self):
         os.makedirs(self.out_dir, exist_ok=True)
         device = torch.device(GlobalValues.DEVICE.value)
-        test_ds = Dataset(split=GlobalValues.TEST.value, dataset_name=self.dataset_name)
-        test_dist = test_ds.get_distribution_summary(print_report=False)
+        use_cuda = device.type == "cuda"
+        num_workers = 0
+
+        raw_test_ds = Dataset(split=GlobalValues.TEST.value, dataset_name=self.dataset_name)
+        if len(raw_test_ds) == 0:
+            raise ValueError(f"Test veri kümesi boş: dataset={self.dataset_name}")
+
+        test_ds, _, idx_to_class, old_to_new, test_dist = filter_dataset_for_label_set(
+            raw_test_ds, self.label_set
+        )
+        num_classes = len(idx_to_class)
 
         loader = DataLoader(
             test_ds,
             batch_size=GlobalValues.BATCH_SIZE.value,
             shuffle=False,
-            num_workers=2,
-            pin_memory=True,
+            num_workers=num_workers,
+            pin_memory=use_cuda,
         )
 
-        labels_all = test_ds.get_labels()
-        num_classes = max(labels_all) + 1 if labels_all else len(GlobalValues.emotion_to_idx())
-        idx_to_class = (
-            {v: k for k, v in GlobalValues.emotion_to_idx().items()}
-            if hasattr(GlobalValues, "emotion_to_idx")
-            else {i: str(i) for i in range(num_classes)}
-        )
-
-        model = HybridLiExMiniXceptionNet(in_channels=1, num_classes=num_classes, channels=self.channels).to(device)
+        model = HybridLiExMiniXceptionNet(
+            in_channels=1,
+            num_classes=num_classes,
+            channels=self.channels,
+            use_eca=self.use_eca,
+            use_spatial=self.use_spatial,
+            use_dual_pool=self.use_dual_pool,
+            drop_path=self.drop_path,
+        ).to(device)
         self._load_state_dict_safe(model, device)
         model.eval()
 
@@ -315,12 +310,11 @@ class Test:
 
         ce = nn.CrossEntropyLoss()
         total_loss = correct = total = 0
-        conf = np.zeros((num_classes, num_classes), dtype=np.int64)
         all_probs, all_targets = [], []
 
         with torch.no_grad():
             for x, y in loader:
-                x, y = x.to(device, non_blocking=True), y.to(device, non_blocking=True)
+                x, y = x.to(device, non_blocking=use_cuda), y.to(device, non_blocking=use_cuda)
                 logits = model(x)
                 total_loss += ce(logits, y).item() * y.size(0)
                 probs = predict_with_tta(model, x, use_flip_tta=self.use_tta)
@@ -328,26 +322,54 @@ class Test:
 
                 correct += preds.eq(y).sum().item()
                 total += y.size(0)
-
-                y_np = y.cpu().numpy()
-                p_np = preds.cpu().numpy()
-                for t, p in zip(y_np, p_np):
-                    if 0 <= t < num_classes and 0 <= p < num_classes:
-                        conf[t, p] += 1
-
                 all_probs.append(probs.cpu().numpy())
-                all_targets.append(y_np)
+                all_targets.append(y.cpu().numpy())
 
         probs_np = np.concatenate(all_probs, axis=0)
         targets_np = np.concatenate(all_targets, axis=0)
+        preds_np = probs_np.argmax(axis=1)
+
         macro_ap, per_class_ap = compute_multiclass_ap(probs_np, targets_np, num_classes, idx_to_class)
-        cls_metrics = compute_classification_metrics(conf, num_classes, idx_to_class)
+        conf, macro_f1, balanced_acc, per_class_f1, per_class_recall = compute_conf_metrics(
+            preds_np, targets_np, num_classes, idx_to_class
+        )
+
+        total_cm = max(1, int(conf.sum()))
+        po = float(np.trace(conf)) / total_cm
+        pe = float(np.sum(conf.sum(axis=0) * conf.sum(axis=1))) / float(total_cm * total_cm)
+        kappa = (po - pe) / (1.0 - pe) if (1.0 - pe) > 1e-12 else 0.0
+
+        class_to_idx = {v: k for k, v in idx_to_class.items()}
+        sad_idx = class_to_idx.get("sad")
+        neutral_idx = class_to_idx.get("neutral")
+        sad_neutral_conf = (
+            {
+                "sad_to_neutral": int(conf[sad_idx, neutral_idx]),
+                "neutral_to_sad": int(conf[neutral_idx, sad_idx]),
+            }
+            if sad_idx is not None and neutral_idx is not None
+            else None
+        )
 
         gradcam_stats = self._export_gradcam_and_metrics(model, test_ds, device, idx_to_class)
 
         summary = {
             "dataset": self.dataset_name,
+            "label_set": self.label_set,
+            "run_tag": self.run_tag,
+            "classes": [idx_to_class[i] for i in range(num_classes)],
+            "excluded_classes": sorted(
+                set(GlobalValues.emotion_classes()) - set(idx_to_class.values())
+            ),
+            "label_remap": {str(k): int(v) for k, v in old_to_new.items()},
             "model_path": self.model_path,
+            "channels": self.channels,
+            "ablation": {
+                "use_eca": self.use_eca,
+                "use_spatial": self.use_spatial,
+                "use_dual_pool": self.use_dual_pool,
+                "drop_path": self.drop_path,
+            },
             "test_samples": int(total),
             "test_distribution": test_dist,
             "input_shape": list(input_shape),
@@ -360,7 +382,12 @@ class Test:
             "loss": round(total_loss / max(1, total), 4),
             "accuracy_pct": round(correct / max(1, total) * 100.0, 2),
             "macro_ap_pct": round(macro_ap * 100.0, 2),
-            **cls_metrics,
+            "macro_f1_pct": round(macro_f1 * 100.0, 2),
+            "balanced_acc_pct": round(balanced_acc * 100.0, 2),
+            "cohens_kappa": round(float(kappa), 4),
+            "per_class_f1_pct": per_class_f1,
+            "per_class_recall_pct": per_class_recall,
+            "sad_neutral_confusion": sad_neutral_conf,
             "per_class_ap_pct": per_class_ap,
             "confusion_matrix": conf.tolist(),
             "tta": self.use_tta,
@@ -368,7 +395,132 @@ class Test:
         }
 
         tta_tag = "tta" if self.use_tta else "no_tta"
-        out_path = os.path.join(self.out_dir, f"metrics_{self.dataset_name}_{tta_tag}.json")
+        tag_part = f"_{self.run_tag}" if self.run_tag else ""
+        out_path = os.path.join(self.out_dir, f"metrics_{self.dataset_name}_{self.label_set}{tag_part}_{tta_tag}.json")
         with open(out_path, "w", encoding="utf-8") as f:
             json.dump(summary, f, ensure_ascii=False, indent=2)
         print(json.dumps(summary, ensure_ascii=False, indent=2))
+
+
+def compare_7cls_vs_4cls(
+    dataset_name: str,
+    metrics_7cls_path: str,
+    metrics_4cls_path: str,
+    out_dir: str = "eval_outputs",
+) -> dict:
+    """7-class ve 4-class test metriklerini yan yana JSON ve CSV olarak kaydeder."""
+    with open(metrics_7cls_path, "r", encoding="utf-8") as f:
+        m7 = json.load(f)
+    with open(metrics_4cls_path, "r", encoding="utf-8") as f:
+        m4 = json.load(f)
+
+    keys = [
+        "accuracy_pct",
+        "balanced_acc_pct",
+        "macro_f1_pct",
+        "macro_ap_pct",
+        "cohens_kappa",
+        "loss",
+        "latency_ms_bs1",
+        "fps_bs1",
+    ]
+    rows = []
+    comparison = {}
+    for k in keys:
+        v7 = m7.get(k)
+        v4 = m4.get(k)
+        delta = round(float(v4) - float(v7), 4) if (v7 is not None and v4 is not None) else None
+        comparison[k] = {"7cls": v7, "4cls": v4, "delta_4cls_minus_7cls": delta}
+        rows.append({"metric": k, "7cls": v7, "4cls": v4, "delta_4cls_minus_7cls": delta})
+
+    target_dir = os.path.join(out_dir, dataset_name, "ablation_7_vs_4")
+    os.makedirs(target_dir, exist_ok=True)
+
+    json_out = os.path.join(target_dir, f"compare_{dataset_name}_7cls_vs_4cls.json")
+    with open(json_out, "w", encoding="utf-8") as f:
+        json.dump(
+            {
+                "dataset": dataset_name,
+                "classes_7cls": m7.get("classes"),
+                "classes_4cls": m4.get("classes"),
+                "excluded_in_4cls": m4.get("excluded_classes"),
+                "metrics": comparison,
+            },
+            f,
+            ensure_ascii=False,
+            indent=2,
+        )
+
+    csv_out = os.path.join(target_dir, f"compare_{dataset_name}_7cls_vs_4cls.csv")
+    with open(csv_out, "w", encoding="utf-8", newline="") as f:
+        writer = csv.DictWriter(f, fieldnames=["metric", "7cls", "4cls", "delta_4cls_minus_7cls"])
+        writer.writeheader()
+        writer.writerows(rows)
+
+    return {"json": json_out, "csv": csv_out, "metrics": comparison}
+
+
+def compare_module_ablations(
+    dataset_name: str,
+    label_set: str,
+    metrics_paths_by_variant: dict[str, str],
+    out_dir: str = "eval_outputs",
+) -> dict:
+    """Mimari ablasyon varyantlarının test metriklerini tek CSV ve JSON özetinde birleştirir."""
+    rows: list[dict] = []
+    payload: dict[str, dict] = {}
+    cols = [
+        "variant",
+        "use_eca",
+        "use_spatial",
+        "use_dual_pool",
+        "total_params",
+        "approx_macs_m",
+        "latency_ms_bs1",
+        "fps_bs1",
+        "accuracy_pct",
+        "balanced_acc_pct",
+        "macro_f1_pct",
+        "macro_ap_pct",
+        "cohens_kappa",
+        "gradcam_high_focus_ratio",
+    ]
+
+    for variant, path in metrics_paths_by_variant.items():
+        with open(path, "r", encoding="utf-8") as f:
+            m = json.load(f)
+        payload[variant] = m
+        ab = m.get("ablation") or {}
+        rows.append(
+            {
+                "variant": variant,
+                "use_eca": ab.get("use_eca"),
+                "use_spatial": ab.get("use_spatial"),
+                "use_dual_pool": ab.get("use_dual_pool"),
+                "total_params": m.get("total_params"),
+                "approx_macs_m": m.get("approx_macs_m"),
+                "latency_ms_bs1": m.get("latency_ms_bs1"),
+                "fps_bs1": m.get("fps_bs1"),
+                "accuracy_pct": m.get("accuracy_pct"),
+                "balanced_acc_pct": m.get("balanced_acc_pct"),
+                "macro_f1_pct": m.get("macro_f1_pct"),
+                "macro_ap_pct": m.get("macro_ap_pct"),
+                "cohens_kappa": m.get("cohens_kappa"),
+                "gradcam_high_focus_ratio": m.get("gradcam_high_focus_ratio"),
+            }
+        )
+
+    target_dir = os.path.join(out_dir, dataset_name, label_set, "module_ablation_test")
+    os.makedirs(target_dir, exist_ok=True)
+    json_out = os.path.join(target_dir, f"module_ablation_test_{dataset_name}_{label_set}.json")
+    csv_out = os.path.join(target_dir, f"module_ablation_test_{dataset_name}_{label_set}.csv")
+
+    with open(json_out, "w", encoding="utf-8") as f:
+        json.dump(payload, f, ensure_ascii=False, indent=2)
+
+    with open(csv_out, "w", encoding="utf-8", newline="") as f:
+        writer = csv.DictWriter(f, fieldnames=cols)
+        writer.writeheader()
+        writer.writerows(rows)
+
+    return {"json": json_out, "csv": csv_out}
