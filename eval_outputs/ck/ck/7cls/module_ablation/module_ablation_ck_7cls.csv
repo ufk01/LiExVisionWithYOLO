@@ -1,0 +1,6 @@
+variant,use_eca,use_spatial,use_dual_pool,use_ema,best_epoch,best_val_acc_pct,best_val_balanced_acc_pct,best_val_macro_f1_pct,best_val_macro_ap_pct,checkpoint
+full,True,True,True,True,1,5.34,16.07,3.5,19.98,checkpoints/best_model_ck_7cls_full.pth
+no_eca,False,True,True,True,35,67.18,14.29,11.53,15.74,checkpoints/best_model_ck_7cls_no_eca.pth
+no_spatial,True,False,True,True,35,4.58,15.48,5.15,17.8,checkpoints/best_model_ck_7cls_no_spatial.pth
+no_dual_pool,True,True,False,True,13,3.82,20.24,2.68,19.71,checkpoints/best_model_ck_7cls_no_dual_pool.pth
+no_ema,True,True,True,False,25,95.42,86.58,89.01,92.19,checkpoints/best_model_ck_7cls_no_ema.pth

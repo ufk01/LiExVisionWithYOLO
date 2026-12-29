@@ -1,12 +1,14 @@
 import copy
 import csv
 import json
+import math
 import os
 import random
 import numpy as np
 import torch
 import torch.nn as nn
 import torch.optim as optim
+from sklearn.model_selection import StratifiedKFold
 from torch.utils.data import DataLoader, Subset, WeightedRandomSampler
 
 from dataset import Dataset
@@ -40,23 +42,40 @@ def set_seed(seed: int) -> None:
 class ModelEMA:
     """Parametre eklemeden eğitim sonundaki salınımları yumuşatan EMA sarmalayıcısı."""
 
-    def __init__(self, model: nn.Module, decay: float = 0.997, device: torch.device | None = None):
+    def __init__(
+        self,
+        model: nn.Module,
+        decay: float = 0.997,
+        device: torch.device | None = None,
+        warmup_steps: int = 0,
+    ):
         self.decay = float(decay)
+        self.warmup_steps = max(0, int(warmup_steps))
+        self.updates = 0
         self.ema_model = copy.deepcopy(model).eval()
         if device is not None:
             self.ema_model.to(device)
         for p in self.ema_model.parameters():
             p.requires_grad_(False)
 
+    def _current_decay(self) -> float:
+        if self.warmup_steps <= 0:
+            return self.decay
+        progress = min(1.0, self.updates / float(self.warmup_steps))
+        # İlk adımlarda daha hızlı adaptasyon, sonra hedef decay
+        return min(self.decay, 0.5 + 0.5 * (1.0 - math.cos(math.pi * progress)) * (self.decay - 0.5))
+
     @torch.no_grad()
     def update(self, model: nn.Module) -> None:
+        self.updates += 1
+        d = self._current_decay()
         msd = model.state_dict()
         for k, ema_v in self.ema_model.state_dict().items():
             if k not in msd:
                 continue
             model_v = msd[k].detach()
             if ema_v.dtype.is_floating_point:
-                ema_v.mul_(self.decay).add_(model_v.to(ema_v.device), alpha=1.0 - self.decay)
+                ema_v.mul_(d).add_(model_v.to(ema_v.device), alpha=1.0 - d)
             else:
                 ema_v.copy_(model_v.to(ema_v.device))
 
@@ -170,6 +189,17 @@ class RemappedSubset(Subset):
         return [self.__getitem__(int(i)) for i in indices]
 
 
+class _ListDataset(torch.utils.data.Dataset):
+    def __init__(self, items: list[tuple[torch.Tensor, int]]):
+        self.items = items
+
+    def __len__(self) -> int:
+        return len(self.items)
+
+    def __getitem__(self, idx: int):
+        return self.items[idx]
+
+
 def filter_dataset_for_label_set(
     ds: Dataset, label_set: str
 ) -> tuple[Dataset | RemappedSubset, list[int], dict[int, str], dict[int, int], dict[str, int]]:
@@ -224,7 +254,7 @@ def build_sampler_weights_from_labels(
         return w / w.mean()
 
     if mode in ("source_balanced", "hybrid_balanced") and sources and len(sources) == len(labels):
-        uniq, inv = np.unique(np.asarray(sources, dtype=str), return_inverse=True)
+        _, inv = np.unique(np.asarray(sources, dtype=str), return_inverse=True)
         src_counts = np.bincount(inv)
         w_src = np.array([1.0 / max(1, src_counts[i]) for i in inv], dtype=np.float32)
         w_src = _clamp_weights(w_src, clamp_ratio)
@@ -272,9 +302,13 @@ class Train:
         drop_path: float = 0.0,
         use_ema: bool = True,
         ema_decay: float = 0.997,
+        ema_warmup_epochs: int = 2,
         seed: int = 42,
         run_tag: str | None = None,
         label_set: str = "7cls",
+        train_override: tuple[object, list[int], dict[int, int], dict[int, str], dict[str, int]] | None = None,
+        val_override: tuple[object, list[int], dict[int, int], dict[int, str], dict[str, int]] | None = None,
+        save_path_override: str | None = None,
     ):
         self.dataset_name = str(dataset_name).lower().strip()
         self.epochs = int(epochs or GlobalValues.EPOCHS.value)
@@ -290,9 +324,13 @@ class Train:
         self.drop_path = drop_path
         self.use_ema = bool(use_ema)
         self.ema_decay = float(ema_decay)
+        self.ema_warmup_epochs = max(0, int(ema_warmup_epochs))
         self.seed = int(seed)
         self.run_tag = run_tag
         self.label_set = (label_set or "7cls").lower().strip()
+        self.train_override = train_override
+        self.val_override = val_override
+        self.save_path_override = save_path_override
 
         if sampler_mode is None:
             if self.dataset_name == "ck":
@@ -307,6 +345,8 @@ class Train:
         self._train_model()
 
     def _save_path(self) -> str:
+        if self.save_path_override:
+            return self.save_path_override
         base = getattr(GlobalValues, "SAVE_PATH", None)
         base_save = base.value if base is not None else "checkpoints/best_model.pth"
         root, ext = os.path.splitext(base_save)
@@ -319,13 +359,17 @@ class Train:
         use_cuda = device.type == "cuda"
         num_workers = 0
 
-        raw_train_ds = Dataset(split=GlobalValues.TRAIN.value, dataset_name=self.dataset_name)
-        raw_val_ds = Dataset(split=GlobalValues.VALID.value, dataset_name=self.dataset_name)
+        if self.train_override is not None and self.val_override is not None:
+            train_ds, labels_all, idx_to_class, old_to_new, train_dist = self.train_override
+            val_ds, _, _, _, val_dist = self.val_override
+        else:
+            raw_train_ds = Dataset(split=GlobalValues.TRAIN.value, dataset_name=self.dataset_name)
+            raw_val_ds = Dataset(split=GlobalValues.VALID.value, dataset_name=self.dataset_name)
 
-        train_ds, labels_all, idx_to_class, old_to_new, train_dist = filter_dataset_for_label_set(
-            raw_train_ds, self.label_set
-        )
-        val_ds, _, _, _, val_dist = filter_dataset_for_label_set(raw_val_ds, self.label_set)
+            train_ds, labels_all, idx_to_class, old_to_new, train_dist = filter_dataset_for_label_set(
+                raw_train_ds, self.label_set
+            )
+            val_ds, _, _, _, val_dist = filter_dataset_for_label_set(raw_val_ds, self.label_set)
 
         print(f"[{self.dataset_name} | {self.label_set}] train_dist={train_dist}", flush=True)
         print(f"[{self.dataset_name} | {self.label_set}] val_dist={val_dist}", flush=True)
@@ -333,10 +377,10 @@ class Train:
         num_classes = len(idx_to_class)
 
         if isinstance(train_ds, RemappedSubset):
-            raw_sources = getattr(raw_train_ds, "sources", None)
+            raw_sources = getattr(train_ds.dataset, "sources", None)
             kept_sources = (
                 [raw_sources[i] for i in train_ds.indices]
-                if isinstance(raw_sources, (list, tuple)) and len(raw_sources) == len(raw_train_ds)
+                if isinstance(raw_sources, (list, tuple)) and len(raw_sources) == len(train_ds.dataset)
                 else None
             )
             sample_weights = build_sampler_weights_from_labels(
@@ -344,6 +388,12 @@ class Train:
                 self.sampler_mode,
                 clamp_ratio=self.sampler_clamp_ratio,
                 sources=kept_sources,
+            )
+        elif isinstance(train_ds, _ListDataset):
+            sample_weights = build_sampler_weights_from_labels(
+                labels_all,
+                self.sampler_mode,
+                clamp_ratio=self.sampler_clamp_ratio,
             )
         else:
             sample_weights = build_sampler_weights(
@@ -388,7 +438,17 @@ class Train:
             drop_path=self.drop_path,
         ).to(device)
 
-        ema = ModelEMA(model, decay=self.ema_decay, device=device) if self.use_ema else None
+        steps_per_epoch = max(1, len(train_loader))
+        ema = (
+            ModelEMA(
+                model,
+                decay=self.ema_decay,
+                device=device,
+                warmup_steps=self.ema_warmup_epochs * steps_per_epoch,
+            )
+            if self.use_ema
+            else None
+        )
 
         weight = (
             compute_class_weights_from_labels(labels_all, num_classes, device, power=self.loss_weight_power)
@@ -536,6 +596,109 @@ class Train:
 
         with open(os.path.splitext(save_path)[0] + "_history.json", "w", encoding="utf-8") as f:
             json.dump(history, f, ensure_ascii=False, indent=2)
+
+
+def run_ck_cv(
+    n_splits: int = 5,
+    label_set: str = "4cls",
+    channels: list[int] | None = None,
+    variants: tuple[str, ...] = ("full", "no_ema"),
+    seed: int = 42,
+    ckpt_dir: str = "checkpoints/ck_cv",
+    out_dir: str = "eval_outputs/ck_cv",
+    **kwargs,
+) -> dict:
+    """CK+ için stratified K-fold çapraz doğrulama (diğer veri setlerine dokunmaz)."""
+    raw_train = Dataset(split=GlobalValues.TRAIN.value, dataset_name="ck")
+    raw_val = Dataset(split=GlobalValues.VALID.value, dataset_name="ck")
+
+    ds_train, y_train, idx_to_class, old_to_new, _ = filter_dataset_for_label_set(raw_train, label_set)
+    ds_val, y_val, _, _, _ = filter_dataset_for_label_set(raw_val, label_set)
+
+    combined_items: list[tuple[torch.Tensor, int]] = []
+    combined_labels: list[int] = []
+
+    for ds_part, y_part in ((ds_train, y_train), (ds_val, y_val)):
+        for i in range(len(ds_part)):
+            x, y = ds_part[i]
+            y_int = int(y.item()) if torch.is_tensor(y) else int(y)
+            combined_items.append((x, y_int))
+            combined_labels.append(int(y_part[i]))
+
+    labels_arr = np.asarray(combined_labels, dtype=np.int64)
+    skf = StratifiedKFold(n_splits=n_splits, shuffle=True, random_state=seed)
+
+    os.makedirs(ckpt_dir, exist_ok=True)
+    os.makedirs(out_dir, exist_ok=True)
+
+    manifest: dict[str, list[dict]] = {}
+    summary: dict[str, dict] = {}
+
+    for variant in variants:
+        if variant not in MODULE_ABLATIONS:
+            raise ValueError(f"Unsupported ablation variant: '{variant}'.")
+        cfg = dict(MODULE_ABLATIONS[variant])
+        fold_entries = []
+        accs, f1s, bals = [], [], []
+
+        for fold, (tr_idx, va_idx) in enumerate(skf.split(np.zeros(len(labels_arr)), labels_arr)):
+            tr_items = [combined_items[i] for i in tr_idx]
+            va_items = [combined_items[i] for i in va_idx]
+            tr_labels = [combined_labels[i] for i in tr_idx]
+            va_labels = [combined_labels[i] for i in va_idx]
+
+            tr_dist = {idx_to_class[c]: tr_labels.count(c) for c in range(len(idx_to_class))}
+            va_dist = {idx_to_class[c]: va_labels.count(c) for c in range(len(idx_to_class))}
+
+            ckpt_path = os.path.join(ckpt_dir, f"ck_{label_set}_{variant}_fold{fold}.pth")
+            merged = {**kwargs, **cfg}
+            Train(
+                dataset_name="ck",
+                channels=channels,
+                label_set=label_set,
+                seed=seed + fold,
+                run_tag=f"{variant}_fold{fold}",
+                train_override=(_ListDataset(tr_items), tr_labels, idx_to_class, old_to_new, tr_dist),
+                val_override=(_ListDataset(va_items), va_labels, idx_to_class, old_to_new, va_dist),
+                save_path_override=ckpt_path,
+                **merged,
+            )
+            metrics_path = os.path.splitext(ckpt_path)[0] + "_metrics.json"
+            m = json.load(open(metrics_path, "r", encoding="utf-8")) if os.path.exists(metrics_path) else {}
+            accs.append(float(m.get("best_val_acc_pct", 0.0)))
+            f1s.append(float(m.get("best_val_macro_f1_pct", 0.0)))
+            bals.append(float(m.get("best_val_balanced_acc_pct", 0.0)))
+
+            fold_entries.append(
+                {
+                    "fold": fold,
+                    "variant": variant,
+                    "checkpoint": ckpt_path,
+                    "metrics_json": metrics_path,
+                }
+            )
+
+        manifest[variant] = fold_entries
+        summary[variant] = {
+            "n_splits": n_splits,
+            "val_acc_mean": round(float(np.mean(accs)), 2),
+            "val_acc_std": round(float(np.std(accs)), 2),
+            "val_macro_f1_mean": round(float(np.mean(f1s)), 2),
+            "val_macro_f1_std": round(float(np.std(f1s)), 2),
+            "val_balanced_acc_mean": round(float(np.mean(bals)), 2),
+            "val_balanced_acc_std": round(float(np.std(bals)), 2),
+            "folds": fold_entries,
+        }
+
+    manifest_path = os.path.join(out_dir, f"ck_cv_manifest_{label_set}.json")
+    with open(manifest_path, "w", encoding="utf-8") as f:
+        json.dump({"label_set": label_set, "n_splits": n_splits, "variants": manifest}, f, ensure_ascii=False, indent=2)
+
+    summary_path = os.path.join(out_dir, f"ck_cv_{label_set}.json")
+    with open(summary_path, "w", encoding="utf-8") as f:
+        json.dump(summary, f, ensure_ascii=False, indent=2)
+
+    return {"manifest_path": manifest_path, "summary_path": summary_path, "summary": summary}
 
 
 def run_class_ablation(dataset_name: str = "fer2013", channels: list[int] | None = None, **kwargs):

@@ -13,8 +13,13 @@ from code_sign_ev import sign_dist
 from detector import FaceDetector
 from enums.config import GlobalValues
 from model import HybridLiExMiniXceptionNet
-from test import Test, compare_7cls_vs_4cls, compare_module_ablations
-from train import LABEL_SETS, MODULE_ABLATIONS, Train, run_module_ablation
+from test import (
+    Test,
+    compare_7cls_vs_4cls,
+    compare_module_ablations,
+    evaluate_ck_cv_manifest,
+)
+from train import LABEL_SETS, MODULE_ABLATIONS, Train, run_ck_cv, run_module_ablation
 
 DEFAULT_CHANNEL_CANDIDATES: list[list[int]] = [
     [16, 32, 64, 128],
@@ -63,6 +68,17 @@ def parse_args() -> argparse.Namespace:
         nargs="+",
         default=None,
         help="Modül ablasyonunun uygulanacağı veri setleri (varsayılan: train/test veri setleri)",
+    )
+    parser.add_argument(
+        "--ck-cv",
+        action="store_true",
+        help="Sadece CK+ veri seti için K-fold çapraz doğrulama uygula (diğer veri setleri sabit split kalır)",
+    )
+    parser.add_argument(
+        "--ck-cv-folds",
+        type=int,
+        default=5,
+        help="CK+ çapraz doğrulama katlama (fold) sayısı (varsayılan: 5)",
     )
     parser.add_argument(
         "--run-tag",
@@ -246,10 +262,11 @@ def run_live(label_set: str = "7cls", run_tag: str | None = None) -> None:
     print(f"=== Application Initiated (label_set={label_set}) ===", flush=True)
     device = torch.device(GlobalValues.DEVICE.value)
     classes = LABEL_SETS.get(label_set, tuple(GlobalValues.emotion_classes()))
-    model = HybridLiExMiniXceptionNet(num_classes=len(classes)).to(device)
+    model = HybridLiExMiniXceptionNet(num_classes=len(classes), channels=DEFAULT_CHANNELS).to(device)
 
+    effective_tag = run_tag or "full"
     base_ckpt = GlobalValues.ALL_MODEL_PATH.value
-    tagged_ckpt = _checkpoint_path_for(base_ckpt, GlobalValues.ALL.value, label_set, run_tag)
+    tagged_ckpt = _checkpoint_path_for(base_ckpt, GlobalValues.ALL.value, label_set, effective_tag)
     ckpt_path = tagged_ckpt if Path(tagged_ckpt).exists() else base_ckpt
     try:
         _load_checkpoint(model, ckpt_path, device)
@@ -355,12 +372,21 @@ def main(args: argparse.Namespace | None = None) -> None:
             print(f"-> Selected channels for Train: {selected_channels}", flush=True)
 
         print(
-            f"=== Training Process Initiated (label_sets={label_sets}, ablation_modules={ablation_variants}) ===",
+            f"=== Training Process Initiated (label_sets={label_sets}, ablation_modules={ablation_variants}, ck_cv={args.ck_cv}) ===",
             flush=True,
         )
         for label_set in label_sets:
             for dataset in target_datasets:
-                if ablation_variants:
+                if dataset == GlobalValues.CK.value and args.ck_cv:
+                    cv_variants = ablation_variants or ((args.run_tag,) if args.run_tag else ("full", "no_ema"))
+                    cv_res = run_ck_cv(
+                        n_splits=args.ck_cv_folds,
+                        label_set=label_set,
+                        channels=selected_channels,
+                        variants=cv_variants,
+                    )
+                    print(f"-> CK+ CV summary saved: {cv_res['summary_path']}", flush=True)
+                elif ablation_variants:
                     run_module_ablation(
                         dataset_name=dataset,
                         label_set=label_set,
@@ -382,14 +408,24 @@ def main(args: argparse.Namespace | None = None) -> None:
             else (_resolve_best_channels_from_csv(args.search_csv, dataset_name=args.search_dataset) or list(DEFAULT_CHANNELS))
         )
         print(
-            f"=== Test Process Initiated (channels={selected_channels}, label_sets={label_sets}, ablation_modules={ablation_variants}) ===",
+            f"=== Test Process Initiated (channels={selected_channels}, label_sets={label_sets}, ablation_modules={ablation_variants}, ck_cv={args.ck_cv}) ===",
             flush=True,
         )
 
+        eval_root = "eval_outputs"
         for label_set in label_sets:
             for dataset in target_datasets:
-                out_dir = out_dir_by_dataset.get(dataset, "eval_outputs")
-                if ablation_variants:
+                if dataset == GlobalValues.CK.value and args.ck_cv:
+                    manifest_path = Path(eval_root) / "ck_cv" / f"ck_cv_manifest_{label_set}.json"
+                    if not manifest_path.exists():
+                        raise FileNotFoundError(f"CK+ CV manifest bulunamadı: {manifest_path}")
+                    cv_eval = evaluate_ck_cv_manifest(
+                        manifest_path=manifest_path,
+                        channels=selected_channels,
+                        out_dir=Path(eval_root) / "ck_cv",
+                    )
+                    print(f"-> CK+ CV test summary saved: {cv_eval['csv']}", flush=True)
+                elif ablation_variants:
                     metrics_paths: dict[str, str] = {}
                     for variant in ablation_variants:
                         ckpt_path = _checkpoint_path_for(base_ckpt, dataset, label_set, variant)
@@ -399,37 +435,41 @@ def main(args: argparse.Namespace | None = None) -> None:
                             channels=selected_channels,
                             save_gradcam=True,
                             gradcam_samples=8,
-                            out_dir=out_dir,
+                            out_dir=eval_root,
                             label_set=label_set,
                             run_tag=variant,
                         )
                         metrics_paths[variant] = str(
-                            Path(out_dir) / dataset / label_set / variant / f"metrics_{dataset}_{label_set}_{variant}_tta.json"
+                            Path(eval_root) / dataset / label_set / variant / f"metrics_{dataset}_{label_set}_{variant}_tta.json"
                         )
-                    cmp_mod = compare_module_ablations(dataset, label_set, metrics_paths, out_dir=out_dir)
+                    cmp_mod = compare_module_ablations(dataset, label_set, metrics_paths, out_dir=eval_root)
                     print(f"-> Module ablation test summary saved: {cmp_mod['csv']}", flush=True)
                 else:
-                    ckpt_path = _checkpoint_path_for(base_ckpt, dataset, label_set, args.run_tag)
+                    effective_tag = args.run_tag or "full"
+                    ckpt_path = _checkpoint_path_for(base_ckpt, dataset, label_set, effective_tag)
+                    if not Path(ckpt_path).exists():
+                        ckpt_path = _checkpoint_path_for(base_ckpt, dataset, label_set, args.run_tag)
                     Test(
                         model_path=ckpt_path,
                         dataset_name=dataset,
                         channels=selected_channels,
                         save_gradcam=True,
                         gradcam_samples=8,
-                        out_dir=out_dir,
+                        out_dir=eval_root,
                         label_set=label_set,
-                        run_tag=args.run_tag,
+                        run_tag=effective_tag,
                     )
 
         if args.label_set.lower().strip() == "both" and not ablation_variants:
-            tag_folder = args.run_tag or "default"
-            tag_part = f"_{args.run_tag}" if args.run_tag else ""
+            effective_tag = args.run_tag or "full"
+            tag_part = f"_{effective_tag}" if effective_tag else ""
             for dataset in target_datasets:
-                out_dir = out_dir_by_dataset.get(dataset, "eval_outputs")
-                m7 = Path(out_dir) / dataset / "7cls" / tag_folder / f"metrics_{dataset}_7cls{tag_part}_tta.json"
-                m4 = Path(out_dir) / dataset / "4cls" / tag_folder / f"metrics_{dataset}_4cls{tag_part}_tta.json"
+                if dataset == GlobalValues.CK.value and args.ck_cv:
+                    continue
+                m7 = Path(eval_root) / dataset / "7cls" / effective_tag / f"metrics_{dataset}_7cls{tag_part}_tta.json"
+                m4 = Path(eval_root) / dataset / "4cls" / effective_tag / f"metrics_{dataset}_4cls{tag_part}_tta.json"
                 if m7.exists() and m4.exists():
-                    cmp_res = compare_7cls_vs_4cls(dataset, str(m7), str(m4), out_dir=out_dir)
+                    cmp_res = compare_7cls_vs_4cls(dataset, str(m7), str(m4), out_dir=eval_root)
                     print(f"-> Comparison saved for [{dataset}]: {cmp_res['csv']}", flush=True)
     elif args.mode == GlobalValues.SEARCH.value:
         selected = _run_channel_search(

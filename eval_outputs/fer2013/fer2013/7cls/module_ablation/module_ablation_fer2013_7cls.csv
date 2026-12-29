@@ -1,0 +1,6 @@
+variant,use_eca,use_spatial,use_dual_pool,use_ema,best_epoch,best_val_acc_pct,best_val_balanced_acc_pct,best_val_macro_f1_pct,best_val_macro_ap_pct,checkpoint
+full,True,True,True,True,28,68.72,67.84,67.64,72.41,checkpoints/best_model_fer2013_7cls_full.pth
+no_eca,False,True,True,True,32,68.07,66.74,66.75,72.58,checkpoints/best_model_fer2013_7cls_no_eca.pth
+no_spatial,True,False,True,True,32,68.09,66.96,67.16,72.33,checkpoints/best_model_fer2013_7cls_no_spatial.pth
+no_dual_pool,True,True,False,True,31,67.26,66.59,66.19,71.16,checkpoints/best_model_fer2013_7cls_no_dual_pool.pth
+no_ema,True,True,True,False,27,68.46,67.07,67.63,72.32,checkpoints/best_model_fer2013_7cls_no_ema.pth

@@ -1,0 +1,6 @@
+variant,use_eca,use_spatial,use_dual_pool,use_ema,best_epoch,best_val_acc_pct,best_val_balanced_acc_pct,best_val_macro_f1_pct,best_val_macro_ap_pct,checkpoint
+full,True,True,True,True,28,70.8,70.07,69.92,77.65,checkpoints/best_model_affectnet_7cls_full.pth
+no_eca,False,True,True,True,27,71.28,70.57,70.4,77.94,checkpoints/best_model_affectnet_7cls_no_eca.pth
+no_spatial,True,False,True,True,32,71.2,70.61,70.39,77.78,checkpoints/best_model_affectnet_7cls_no_spatial.pth
+no_dual_pool,True,True,False,True,28,69.13,68.36,68.23,75.89,checkpoints/best_model_affectnet_7cls_no_dual_pool.pth
+no_ema,True,True,True,False,35,70.72,70.07,69.83,77.63,checkpoints/best_model_affectnet_7cls_no_ema.pth

@@ -1,0 +1,6 @@
+variant,use_eca,use_spatial,use_dual_pool,total_params,approx_macs_m,latency_ms_bs1,fps_bs1,accuracy_pct,balanced_acc_pct,macro_f1_pct,macro_ap_pct,cohens_kappa,gradcam_high_focus_ratio
+full,True,True,True,184503,53.993,1.691,591.29,79.96,79.9,79.65,86.85,0.7269,0.063817
+no_eca,False,True,True,184490,53.991,1.474,678.42,80.22,80.28,80.0,86.81,0.7305,0.055005
+no_spatial,True,False,True,184209,53.697,1.443,692.78,79.45,79.48,79.14,86.21,0.72,0.068814
+no_dual_pool,True,True,False,182967,53.992,1.682,594.39,79.45,79.42,79.19,86.12,0.7198,0.068543
+no_ema,True,True,True,184503,53.993,1.849,540.95,79.98,79.89,79.7,86.82,0.7273,0.064488

@@ -2,6 +2,7 @@ import csv
 import json
 import os
 import time
+from pathlib import Path
 
 import matplotlib
 
@@ -524,3 +525,118 @@ def compare_module_ablations(
         writer.writerows(rows)
 
     return {"json": json_out, "csv": csv_out}
+
+
+def evaluate_ck_cv_manifest(
+    manifest_path: str | Path,
+    channels: list[int] | None = None,
+    use_tta: bool = True,
+    save_gradcam: bool = False,
+    out_dir: str | Path = "eval_outputs/ck_cv",
+) -> dict:
+    """CK+ K-fold manifestindeki fold checkpoint'lerini test eder ve ortalama ± std özetler."""
+    manifest_file = Path(manifest_path)
+    manifest = json.loads(manifest_file.read_text(encoding="utf-8"))
+    label_set = str(manifest.get("label_set") or "4cls").lower().strip()
+    variants = manifest.get("variants") or {}
+
+    out_path = Path(out_dir)
+    folds_root = out_path / "folds"
+    folds_root.mkdir(parents=True, exist_ok=True)
+
+    summary_rows: list[dict] = []
+    summary_json: dict[str, dict] = {}
+    tta_tag = "tta" if use_tta else "no_tta"
+
+    for variant, entries in variants.items():
+        accs, f1s, bals, aps, kappas = [], [], [], [], []
+        evaluated = []
+
+        for item in entries:
+            fold = int(item["fold"])
+            ckpt = str(item["checkpoint"])
+            run_tag = f"{variant}_fold{fold}"
+
+            # Sidecar metrics varsa ablasyon bayraklarını oradan okur
+            sidecar_path = Path(ckpt).with_suffix("")
+            sidecar_file = Path(f"{sidecar_path}_metrics.json")
+            sidecar = json.loads(sidecar_file.read_text(encoding="utf-8")) if sidecar_file.exists() else {}
+            ab = sidecar.get("ablation") or {}
+
+            Test(
+                model_path=ckpt,
+                dataset_name="ck",
+                out_dir=str(folds_root),
+                use_tta=use_tta,
+                channels=channels or sidecar.get("channels"),
+                save_gradcam=save_gradcam,
+                use_eca=ab.get("use_eca"),
+                use_spatial=ab.get("use_spatial"),
+                use_dual_pool=ab.get("use_dual_pool"),
+                drop_path=ab.get("drop_path"),
+                label_set=label_set,
+                run_tag=run_tag,
+            )
+
+            m_file = (
+                folds_root
+                / "ck"
+                / label_set
+                / run_tag
+                / f"metrics_ck_{label_set}_{run_tag}_{tta_tag}.json"
+            )
+            m = json.loads(m_file.read_text(encoding="utf-8")) if m_file.exists() else {}
+
+            acc = float(m.get("accuracy_pct", 0.0))
+            f1 = float(m.get("macro_f1_pct", 0.0))
+            bal = float(m.get("balanced_acc_pct", 0.0))
+            ap = float(m.get("macro_ap_pct", 0.0))
+            kap = float(m.get("cohens_kappa", 0.0))
+
+            accs.append(acc)
+            f1s.append(f1)
+            bals.append(bal)
+            aps.append(ap)
+            kappas.append(kap)
+            evaluated.append(
+                {
+                    "fold": fold,
+                    "checkpoint": ckpt,
+                    "metrics_json": str(m_file),
+                    "accuracy_pct": acc,
+                    "balanced_acc_pct": bal,
+                    "macro_f1_pct": f1,
+                    "macro_ap_pct": ap,
+                    "cohens_kappa": kap,
+                }
+            )
+
+        row = {
+            "variant": variant,
+            "label_set": label_set,
+            "n_folds": len(evaluated),
+            "acc_mean": round(float(np.mean(accs)), 2) if accs else 0.0,
+            "acc_std": round(float(np.std(accs)), 2) if accs else 0.0,
+            "bal_acc_mean": round(float(np.mean(bals)), 2) if bals else 0.0,
+            "bal_acc_std": round(float(np.std(bals)), 2) if bals else 0.0,
+            "macro_f1_mean": round(float(np.mean(f1s)), 2) if f1s else 0.0,
+            "macro_f1_std": round(float(np.std(f1s)), 2) if f1s else 0.0,
+            "macro_ap_mean": round(float(np.mean(aps)), 2) if aps else 0.0,
+            "macro_ap_std": round(float(np.std(aps)), 2) if aps else 0.0,
+            "kappa_mean": round(float(np.mean(kappas)), 4) if kappas else 0.0,
+            "kappa_std": round(float(np.std(kappas)), 4) if kappas else 0.0,
+        }
+        summary_rows.append(row)
+        summary_json[variant] = {"summary": row, "folds": evaluated}
+
+    csv_out = out_path / f"ck_cv_test_summary_{label_set}.csv"
+    if summary_rows:
+        with csv_out.open("w", encoding="utf-8", newline="") as f:
+            writer = csv.DictWriter(f, fieldnames=list(summary_rows[0].keys()))
+            writer.writeheader()
+            writer.writerows(summary_rows)
+
+    json_out = out_path / f"ck_cv_test_summary_{label_set}.json"
+    json_out.write_text(json.dumps(summary_json, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    return {"csv": str(csv_out), "json": str(json_out), "summary": summary_json}
